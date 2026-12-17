@@ -18,9 +18,17 @@ if ([string]::IsNullOrWhiteSpace($containerRuntime)) {
 }
 
 $runtime = Get-Command $containerRuntime -ErrorAction Stop
-& $runtime.Source build `
-    --platform linux/amd64 `
-    --target export `
-    --output "type=local,dest=$Path" `
-    $Path
-if ($LASTEXITCODE -ne 0) { throw "Ecosystem fixture preparation failed." }
+$maxAttempts = 3
+for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    & $runtime.Source build `
+        --platform linux/amd64 `
+        --target export `
+        --output "type=local,dest=$Path" `
+        $Path
+    if ($LASTEXITCODE -eq 0) { return }
+    if ($attempt -lt $maxAttempts) {
+        Write-Warning "Ecosystem fixture preparation failed (attempt $attempt/$maxAttempts). Retrying."
+        Start-Sleep -Seconds (30 * $attempt)
+    }
+}
+throw "Ecosystem fixture preparation failed."

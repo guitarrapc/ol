@@ -56,15 +56,15 @@ public sealed class LicenseBaseline
 
     private readonly FrozenSet<string> acknowledged;
     private readonly AllowedLicenseDocument[] documents;
-    private readonly FrozenDictionary<string, AllowedLicenseDocument> documentsByKey;
+    private readonly FrozenDictionary<string, AllowedLicenseDocument[]> documentsByHash;
     private readonly FrozenSet<string> documentHashes;
 
     private LicenseBaseline(HashSet<string> acknowledged, Dictionary<string, AllowedLicenseDocument> documentsByKey, HashSet<string> documentHashes)
     {
         this.acknowledged = acknowledged.ToFrozenSet(StringComparer.Ordinal);
-        this.documentsByKey = documentsByKey.ToFrozenDictionary(StringComparer.Ordinal);
         this.documentHashes = documentHashes.ToFrozenSet(StringComparer.Ordinal);
         documents = Order(documentsByKey);
+        documentsByHash = GroupByHash(documents);
     }
 
     /// <summary>Gets the number of acknowledged entries.</summary>
@@ -74,18 +74,18 @@ public sealed class LicenseBaseline
     public ReadOnlySpan<AllowedLicenseDocument> AllowedDocuments => documents;
 
     /// <summary>Gets whether any license document is allowed.</summary>
-    internal bool HasAllowances => documentsByKey.Count != 0 || documentHashes.Count != 0;
+    internal bool HasAllowances => documents.Length != 0 || documentHashes.Count != 0;
 
     /// <summary>Determines whether a component carries unresolved documents and every one of them is allowed.</summary>
     internal bool AllowsEveryDocument(in ScanComponent component)
     {
+        if (!HasAllowances) return false;
+
         var found = false;
         for (var i = 0; i < component.CandidateCount; i++)
         {
             if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(i)) is not { } evidence) continue;
-
-            var document = AllowedLicenseDocument.Describe(component, evidence);
-            if (!TryGetAllowance(document, document.GetKey(), out _)) return false;
+            if (!TryGetAllowance(component, evidence, out _)) return false;
             found = true;
         }
 
@@ -93,8 +93,40 @@ public sealed class LicenseBaseline
     }
 
     /// <summary>Finds the allowance covering a document. An allowance made for one run has no recorded entry to return.</summary>
-    internal bool TryGetAllowance(AllowedLicenseDocument document, string key, out AllowedLicenseDocument? recorded)
-        => documentsByKey.TryGetValue(key, out recorded) || documentHashes.Contains(document.ContentSha256);
+    /// <remarks>The hash is asked first, so a component whose document nobody allowed is dismissed by one lookup.</remarks>
+    internal bool TryGetAllowance(in ScanComponent component, PackageArtifactEvidence evidence, out AllowedLicenseDocument? recorded)
+    {
+        if (documentsByHash.TryGetValue(evidence.ContentSha256, out var entries))
+        {
+            foreach (var entry in entries)
+            {
+                if (!entry.Matches(component)) continue;
+                recorded = entry;
+                return true;
+            }
+        }
+
+        recorded = null;
+        return documentHashes.Contains(evidence.ContentSha256);
+    }
+
+    /// <summary>Splits the ordered entries, where those of one hash are adjacent.</summary>
+    private static FrozenDictionary<string, AllowedLicenseDocument[]> GroupByHash(AllowedLicenseDocument[] documents)
+    {
+        if (documents.Length == 0) return FrozenDictionary<string, AllowedLicenseDocument[]>.Empty;
+
+        var groups = new Dictionary<string, AllowedLicenseDocument[]>(StringComparer.Ordinal);
+        for (var start = 0; start < documents.Length;)
+        {
+            var hash = documents[start].ContentSha256;
+            var end = start + 1;
+            while (end < documents.Length && string.Equals(documents[end].ContentSha256, hash, StringComparison.Ordinal)) end++;
+            groups.Add(hash, documents[start..end]);
+            start = end;
+        }
+
+        return groups.ToFrozenDictionary(StringComparer.Ordinal);
+    }
 
     /// <summary>Determines whether a component matches an entry by identity and unchanged evidence.</summary>
     public bool IsAcknowledged(in ScanComponent component)
@@ -183,7 +215,7 @@ public sealed class LicenseBaseline
             ArgumentNullException.ThrowIfNull(baselines[i]);
             keys.UnionWith(baselines[i].acknowledged);
             hashes.UnionWith(baselines[i].documentHashes);
-            foreach (var (key, document) in baselines[i].documentsByKey) Add(documents, key, document);
+            foreach (var document in baselines[i].documents) Add(documents, document.GetKey(), document);
         }
 
         return new LicenseBaseline(keys, documents, hashes);
@@ -208,38 +240,43 @@ public sealed class LicenseBaseline
         LicenseBaseline? earlier = null)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        var byKey = Index(recorded);
+        var kept = FromEntries([], recorded);
         var remaining = new HashSet<string>(StringComparer.Ordinal);
         var requested = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < hashes.Length; i++)
         {
             requested.Add(hashes[i]);
-            remaining.Add(hashes[i]);
+            if (!kept.documentsByHash.ContainsKey(hashes[i]) && (earlier is null || !earlier.documentsByHash.ContainsKey(hashes[i]))) remaining.Add(hashes[i]);
         }
 
-        for (var i = 0; i < recorded.Length; i++) remaining.Remove(recorded[i].ContentSha256);
-        if (earlier is not null)
-        {
-            foreach (var document in earlier.documents) remaining.Remove(document.ContentSha256);
-        }
-
-        var found = new Dictionary<string, AllowedLicenseDocument>(StringComparer.Ordinal);
+        var found = new List<(AllowedLicenseDocument Document, int ComponentIndex)>();
         for (var i = 0; requested.Count != 0 && i < components.Length; i++)
         {
             ref readonly var component = ref components[i];
-            if (!policy.CanAcknowledge(component)) continue;
             for (var j = 0; j < component.CandidateCount; j++)
             {
                 if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(j)) is not { } evidence
-                    || !requested.Contains(evidence.ContentSha256)) continue;
+                    || !requested.Contains(evidence.ContentSha256)
+                    || !policy.CanAcknowledge(component)) continue;
 
                 remaining.Remove(evidence.ContentSha256);
-                var document = AllowedLicenseDocument.Describe(component, evidence);
-                var key = document.GetKey();
-                if (byKey.ContainsKey(key) || (earlier is not null && earlier.documentsByKey.ContainsKey(key))) continue;
+                if (kept.TryGetAllowance(component, evidence, out _) || (earlier is not null && earlier.TryGetAllowance(component, evidence, out _))) continue;
+
+                var index = 0;
+                while (index < found.Count && !(string.Equals(found[index].Document.ContentSha256, evidence.ContentSha256, StringComparison.Ordinal) && found[index].Document.Matches(component))) index++;
+                if (index == found.Count)
+                {
+                    found.Add((AllowedLicenseDocument.Describe(component, evidence), i));
+                    continue;
+                }
 
                 // The smallest package is named, so the entry does not depend on the order of the report.
-                Add(found, key, document);
+                var current = found[index];
+                var order = Utf8Slice.CompareOrdinal(AllowedLicenseDocument.GetIdentity(component), AllowedLicenseDocument.GetIdentity(components[current.ComponentIndex]));
+                if (order < 0 || (order == 0 && string.CompareOrdinal(evidence.Path, current.Document.Path) < 0))
+                {
+                    found[index] = (AllowedLicenseDocument.Describe(component, evidence), i);
+                }
             }
         }
 
@@ -251,8 +288,10 @@ public sealed class LicenseBaseline
             return false;
         }
 
-        foreach (var (key, document) in found) byKey.Add(key, document);
-        documents = Order(byKey);
+        documents = new AllowedLicenseDocument[kept.documents.Length + found.Count];
+        kept.documents.CopyTo(documents, 0);
+        for (var i = 0; i < found.Count; i++) documents[kept.documents.Length + i] = found[i].Document;
+        Array.Sort(documents, AllowedLicenseDocument.CompareIdentity);
         missingHash = string.Empty;
         return true;
     }
@@ -288,11 +327,9 @@ public sealed class LicenseBaseline
     {
         if (documents.Count == 0) return [];
 
-        var keys = new string[documents.Count];
-        documents.Keys.CopyTo(keys, 0);
-        Array.Sort(keys, StringComparer.Ordinal);
-        var result = new AllowedLicenseDocument[keys.Length];
-        for (var i = 0; i < keys.Length; i++) result[i] = documents[keys[i]];
+        var result = new AllowedLicenseDocument[documents.Count];
+        documents.Values.CopyTo(result, 0);
+        Array.Sort(result, AllowedLicenseDocument.CompareIdentity);
         return result;
     }
 

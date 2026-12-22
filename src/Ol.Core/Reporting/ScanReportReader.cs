@@ -967,7 +967,7 @@ public static class ScanReportReader
         var declaredValue = string.Empty;
         var licenseUrl = string.Empty;
         var declared = false;
-        string artifact = string.Empty, path = string.Empty, contentSha256 = string.Empty, matcher = string.Empty, corpusVersion = string.Empty;
+        string path = string.Empty, contentSha256 = string.Empty;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
@@ -984,11 +984,8 @@ public static class ScanReportReader
             }
             else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
-            else if (reader.ValueTextEquals("artifact"u8)) artifact = ReadString(ref reader);
             else if (reader.ValueTextEquals("path"u8)) path = ReadString(ref reader);
             else if (reader.ValueTextEquals("contentSha256"u8)) contentSha256 = ReadString(ref reader);
-            else if (reader.ValueTextEquals("matcher"u8)) matcher = ReadString(ref reader);
-            else if (reader.ValueTextEquals("corpusVersion"u8)) corpusVersion = ReadString(ref reader);
             else
             {
                 reader.Read();
@@ -996,7 +993,7 @@ public static class ScanReportReader
             }
         }
 
-        // The source-repository shape is rebuilt with only the field a reference can be taken from, because
+        // The source-repository and package-artifact shapes are rebuilt with only the fields a reviewer acts on, because
         // the report is being read to be explained rather than to be collected from again.
         var sourceRepository = licenseUrl.Length == 0
             ? null
@@ -1007,7 +1004,7 @@ public static class ScanReportReader
             SourceRepository: sourceRepository,
             DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
             PackageArtifact: kind == LicenseEvidenceKind.PackageArtifact && contentSha256.Length != 0
-                ? new PackageArtifactEvidence(artifact, path, contentSha256, matcher, corpusVersion)
+                ? new PackageArtifactEvidence(string.Empty, path, contentSha256, string.Empty, string.Empty)
                 : null);
     }
 

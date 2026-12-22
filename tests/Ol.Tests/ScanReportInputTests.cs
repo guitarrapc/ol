@@ -302,7 +302,7 @@ public sealed class ScanReportInputTests
 
         await Assert.That(parsed).IsTrue();
         await Assert.That(report.Components[0].GetCandidate(0).Evidence.PackageArtifact)
-            .IsEqualTo(new PackageArtifactEvidence("pkg:npm/example@1.0.0", "my_license.txt", hash, "none", "5e59516"));
+            .IsEqualTo(new PackageArtifactEvidence(string.Empty, "my_license.txt", hash, string.Empty, string.Empty));
     }
 
     [Test]

@@ -223,7 +223,7 @@ public sealed class LicenseAllowPolicy
     /// license beside it, and a component without any such document has nothing to be allowed by.
     /// </remarks>
     public bool IsAllowedByDocument(in ScanComponent component, LicenseBaseline baseline)
-        => baseline.HasAllowances && CanAcknowledge(component) && baseline.AllowsEveryDocument(component);
+        => baseline.HasAllowances && baseline.AllowsEveryDocument(component) && CanAcknowledge(component);
 
     /// <summary>Evaluates every non-root completed component and returns all violations in component order.</summary>
     public LicensePolicyViolation[] Evaluate(ReadOnlySpan<ScanComponent> components)
@@ -362,13 +362,15 @@ public sealed class LicenseAllowPolicy
                     };
                 }
 
-                // A document allowance outlives a version, so it is asked first and what it covers needs no acknowledgement.
-                if (baseline is not null && IsAllowedByDocument(component, baseline)) continue;
-
-                if (baseline is not null && CanAcknowledge(component) && baseline.IsAcknowledged(component))
+                if (baseline is not null && CanAcknowledge(component))
                 {
-                    acknowledgedCount++;
-                    continue;
+                    // A document allowance outlives a version, so it is asked first and what it covers needs no acknowledgement.
+                    if (baseline.AllowsEveryDocument(component)) continue;
+                    if (baseline.IsAcknowledged(component))
+                    {
+                        acknowledgedCount++;
+                        continue;
+                    }
                 }
 
                 violations[violationCount++] = new LicensePolicyViolation(i, kind);

@@ -69,6 +69,17 @@ public sealed class AllowedLicenseDocumentTests
         await Assert.That(IsAllowed(baseline, Component("2.0.0", Document(HashA), Claim(shared + "2")))).IsFalse();
     }
 
+    // More bytes than the retained length but fewer characters, so it is recorded as text and has to match as text.
+    [Test]
+    public async Task Evaluate_WithMultibyteClaimWithinTheRetainedLength_Passes()
+    {
+        var claim = new string('例', LicenseBaseline.MaxRawLength);
+        var baseline = Allow(Component("1.0.0", Document(HashA), Claim(claim)), HashA);
+
+        await Assert.That(baseline.AllowedDocuments[0].Claims[0]).IsEqualTo(claim);
+        await Assert.That(IsAllowed(baseline, Component("2.0.0", Document(HashA), Claim(claim)))).IsTrue();
+    }
+
     [Test]
     public async Task Evaluate_WithOneOfTwoDocumentsAllowed_Fails()
     {

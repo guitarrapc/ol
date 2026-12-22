@@ -87,6 +87,42 @@ internal static class PackageArtifactDocumentCollector
 {
     private static readonly string[] ConventionalLicenseNames = ["COPYING", "LICENCE", "LICENSE", "UNLICENSE"];
 
+    /// <summary>
+    /// Determines whether a component may take a document whose name merely contains <c>license</c>.
+    /// </summary>
+    /// <remarks>
+    /// Such a document is only a last resort, so a component that already resolved, or already holds a
+    /// document, takes none. The second half also keeps one document from being recorded once per input:
+    /// every project restoring a package collects into the same component.
+    /// </remarks>
+    internal static bool AcceptsUnclassifiedDocument(in ScanComponent component)
+    {
+        if (component.Status == LicenseStatus.Matched) return false;
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            if (component.GetCandidate(i).Evidence.PackageArtifact is not null) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Determines whether a file name contains <c>license</c> or <c>licence</c> and names a document rather than code.</summary>
+    internal static bool IsLicenseNamedDocument(string path)
+    {
+        var name = Path.GetFileName(path.AsSpan());
+        var extension = Path.GetExtension(name);
+        var stem = Path.GetFileNameWithoutExtension(name);
+        return (stem.Contains("license", StringComparison.OrdinalIgnoreCase) || stem.Contains("licence", StringComparison.OrdinalIgnoreCase))
+            && (extension.IsEmpty
+                || extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".md", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".rst", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".rtf", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".html", StringComparison.OrdinalIgnoreCase)
+                || extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase));
+    }
+
     internal static PackageArtifactCollectionSummary CollectConventional(
         string packageDirectory,
         ScanComponent[] components,
@@ -111,13 +147,24 @@ internal static class PackageArtifactDocumentCollector
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
         var documentCount = 0;
         var matchedCount = 0;
+        var hasConventionalName = false;
         for (var index = 0; index < files.Length; index++)
         {
             var stem = Path.GetFileNameWithoutExtension(files[index]);
             if (Array.BinarySearch(ConventionalLicenseNames, stem, StringComparer.OrdinalIgnoreCase) < 0) continue;
+            hasConventionalName = true;
             if (!TryCollectFile(packageDirectory, files[index], components, componentIndex, matcher, spdxLicenseIndex, out var matched)) continue;
             documentCount++;
             if (matched) matchedCount++;
+        }
+
+        if (!hasConventionalName && AcceptsUnclassifiedDocument(components[componentIndex]))
+        {
+            for (var index = 0; index < files.Length; index++)
+            {
+                if (!IsLicenseNamedDocument(files[index])) continue;
+                if (TryCollectFile(packageDirectory, files[index], components, componentIndex, matcher, spdxLicenseIndex, out _, classify: false)) documentCount++;
+            }
         }
 
         return new PackageArtifactCollectionSummary(1, documentCount, matchedCount);
@@ -166,7 +213,8 @@ internal static class PackageArtifactDocumentCollector
         int componentIndex,
         SpdxLicenseTextMatcher matcher,
         SpdxLicenseIndex spdxLicenseIndex,
-        out bool matched)
+        out bool matched,
+        bool classify = true)
     {
         matched = false;
         if (!TryReadBounded(licensePath, matcher.MaximumTextBytes, out var content, out var length)) return false;
@@ -177,10 +225,17 @@ internal static class PackageArtifactDocumentCollector
             var artifact = components[componentIndex].Purl.IsEmpty
                 ? components[componentIndex].SourceId.ToString()
                 : components[componentIndex].Purl.ToString();
-            matched = matcher.TryMatch(SkipUtf8Bom(bytes), out var licenseId, out var matchKind);
+            var licenseId = string.Empty;
+            var matcherId = PackageArtifactEvidence.UnclassifiedMatcherId;
+            if (classify)
+            {
+                matched = matcher.TryMatch(SkipUtf8Bom(bytes), out licenseId, out var matchKind);
+                matcherId = matched ? matchKind.ToMatcherId() : "spdx-template";
+            }
+
             var evidence = new LicenseEvidence(
                 LicenseEvidenceKind.PackageArtifact,
-                PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, matched ? matchKind.ToMatcherId() : "spdx-template"));
+                PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, matcherId));
             LicenseCandidate candidate;
             if (matched)
             {

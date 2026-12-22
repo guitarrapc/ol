@@ -2,6 +2,7 @@
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Ol.Core.Licensing;
@@ -39,8 +40,8 @@ public sealed record LicenseBaselineEntry(
     string Fingerprint);
 
 /// <summary>
-/// Holds the unresolved components a reviewer has already accepted, so that only newly unresolved
-/// components fail a policy check. Acknowledgement removes a violation; it never alters evidence.
+/// Holds the unresolved components and the license documents a reviewer has already accepted, so that only
+/// newly unresolved components fail a policy check. Acceptance removes a violation; it never alters evidence.
 /// </summary>
 public sealed class LicenseBaseline
 {
@@ -54,11 +55,46 @@ public sealed class LicenseBaseline
     private const byte RecordSeparator = 0x1e;
 
     private readonly FrozenSet<string> acknowledged;
+    private readonly AllowedLicenseDocument[] documents;
+    private readonly FrozenDictionary<string, AllowedLicenseDocument> documentsByKey;
+    private readonly FrozenSet<string> documentHashes;
 
-    private LicenseBaseline(FrozenSet<string> acknowledged) => this.acknowledged = acknowledged;
+    private LicenseBaseline(HashSet<string> acknowledged, Dictionary<string, AllowedLicenseDocument> documentsByKey, HashSet<string> documentHashes)
+    {
+        this.acknowledged = acknowledged.ToFrozenSet(StringComparer.Ordinal);
+        this.documentsByKey = documentsByKey.ToFrozenDictionary(StringComparer.Ordinal);
+        this.documentHashes = documentHashes.ToFrozenSet(StringComparer.Ordinal);
+        documents = Order(documentsByKey);
+    }
 
     /// <summary>Gets the number of acknowledged entries.</summary>
     public int Count => acknowledged.Count;
+
+    /// <summary>Gets the recorded document allowances in the order they are written.</summary>
+    public ReadOnlySpan<AllowedLicenseDocument> AllowedDocuments => documents;
+
+    /// <summary>Gets whether any license document is allowed.</summary>
+    internal bool HasAllowances => documentsByKey.Count != 0 || documentHashes.Count != 0;
+
+    /// <summary>Determines whether a component carries unresolved documents and every one of them is allowed.</summary>
+    internal bool AllowsEveryDocument(in ScanComponent component)
+    {
+        var found = false;
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(i)) is not { } evidence) continue;
+
+            var document = AllowedLicenseDocument.Describe(component, evidence);
+            if (!TryGetAllowance(document, document.GetKey(), out _)) return false;
+            found = true;
+        }
+
+        return found;
+    }
+
+    /// <summary>Finds the allowance covering a document. An allowance made for one run has no recorded entry to return.</summary>
+    internal bool TryGetAllowance(AllowedLicenseDocument document, string key, out AllowedLicenseDocument? recorded)
+        => documentsByKey.TryGetValue(key, out recorded) || documentHashes.Contains(document.ContentSha256);
 
     /// <summary>Determines whether a component matches an entry by identity and unchanged evidence.</summary>
     public bool IsAcknowledged(in ScanComponent component)
@@ -105,7 +141,7 @@ public sealed class LicenseBaseline
     }
 
     /// <summary>Creates an in-memory baseline from entries, so a freshly written snapshot can be applied without re-reading it.</summary>
-    public static LicenseBaseline FromEntries(ReadOnlySpan<LicenseBaselineEntry> entries)
+    public static LicenseBaseline FromEntries(ReadOnlySpan<LicenseBaselineEntry> entries, ReadOnlySpan<AllowedLicenseDocument> documents = default)
     {
         var keys = new HashSet<string>(entries.Length, StringComparer.Ordinal);
         for (var i = 0; i < entries.Length; i++)
@@ -114,7 +150,16 @@ public sealed class LicenseBaseline
             keys.Add(BuildLookupKey(entry.Ecosystem, entry.Name, entry.Version, entry.Purl, entry.Fingerprint));
         }
 
-        return new LicenseBaseline(keys.ToFrozenSet(StringComparer.Ordinal));
+        return new LicenseBaseline(keys, Index(documents), []);
+    }
+
+    /// <summary>Creates an in-memory baseline allowing documents for one run, whatever references and claims accompany them.</summary>
+    /// <param name="hashes">Hashes normalized by <see cref="AllowedLicenseDocument.TryNormalizeHash"/>.</param>
+    public static LicenseBaseline FromDocumentHashes(ReadOnlySpan<string> hashes)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < hashes.Length; i++) set.Add(hashes[i]);
+        return new LicenseBaseline([], [], set);
     }
 
     /// <summary>Unions several baselines into the set a component is checked against.</summary>
@@ -123,20 +168,132 @@ public sealed class LicenseBaseline
     /// the result cannot depend on the order the files were named. Nothing has to be reconciled: an entry
     /// already identifies itself by identity and evidence fingerprint, so two files stating different
     /// evidence for one component contribute two keys, and whichever matches the report is the one that
-    /// applies.
+    /// applies. Two entries allowing the same document differ only in what a reviewer wrote, where the one
+    /// with a title is kept.
     /// </remarks>
     public static LicenseBaseline Compose(ReadOnlySpan<LicenseBaseline> baselines)
     {
         if (baselines.Length == 1) return baselines[0];
 
         var keys = new HashSet<string>(StringComparer.Ordinal);
+        var documents = new Dictionary<string, AllowedLicenseDocument>(StringComparer.Ordinal);
+        var hashes = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < baselines.Length; i++)
         {
             ArgumentNullException.ThrowIfNull(baselines[i]);
             keys.UnionWith(baselines[i].acknowledged);
+            hashes.UnionWith(baselines[i].documentHashes);
+            foreach (var (key, document) in baselines[i].documentsByKey) Add(documents, key, document);
         }
 
-        return new LicenseBaseline(keys.ToFrozenSet(StringComparer.Ordinal));
+        return new LicenseBaseline(keys, documents, hashes);
+    }
+
+    /// <summary>
+    /// Adds the documents with the given hashes to the recorded ones, once per distinct set of references and
+    /// claims found with them. Recorded entries are kept as they are, including what a reviewer wrote.
+    /// </summary>
+    /// <remarks>
+    /// A hash neither recorded nor carried by a component it could allow fails, because recording it would
+    /// state an acceptance of a document nobody saw. What <paramref name="earlier"/> allows is not recorded
+    /// again, for the same reason acknowledgements it states are not.
+    /// </remarks>
+    public static bool TryCreateDocuments(
+        ReadOnlySpan<ScanComponent> components,
+        LicenseAllowPolicy policy,
+        ReadOnlySpan<string> hashes,
+        ReadOnlySpan<AllowedLicenseDocument> recorded,
+        out AllowedLicenseDocument[] documents,
+        out string missingHash,
+        LicenseBaseline? earlier = null)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        var byKey = Index(recorded);
+        var remaining = new HashSet<string>(StringComparer.Ordinal);
+        var requested = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < hashes.Length; i++)
+        {
+            requested.Add(hashes[i]);
+            remaining.Add(hashes[i]);
+        }
+
+        for (var i = 0; i < recorded.Length; i++) remaining.Remove(recorded[i].ContentSha256);
+        if (earlier is not null)
+        {
+            foreach (var document in earlier.documents) remaining.Remove(document.ContentSha256);
+        }
+
+        var found = new Dictionary<string, AllowedLicenseDocument>(StringComparer.Ordinal);
+        for (var i = 0; requested.Count != 0 && i < components.Length; i++)
+        {
+            ref readonly var component = ref components[i];
+            if (!policy.CanAcknowledge(component)) continue;
+            for (var j = 0; j < component.CandidateCount; j++)
+            {
+                if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(j)) is not { } evidence
+                    || !requested.Contains(evidence.ContentSha256)) continue;
+
+                remaining.Remove(evidence.ContentSha256);
+                var document = AllowedLicenseDocument.Describe(component, evidence);
+                var key = document.GetKey();
+                if (byKey.ContainsKey(key) || (earlier is not null && earlier.documentsByKey.ContainsKey(key))) continue;
+
+                // The smallest package is named, so the entry does not depend on the order of the report.
+                Add(found, key, document);
+            }
+        }
+
+        foreach (var hash in hashes)
+        {
+            if (!remaining.Contains(hash)) continue;
+            documents = [];
+            missingHash = hash;
+            return false;
+        }
+
+        foreach (var (key, document) in found) byKey.Add(key, document);
+        documents = Order(byKey);
+        missingHash = string.Empty;
+        return true;
+    }
+
+    private static Dictionary<string, AllowedLicenseDocument> Index(ReadOnlySpan<AllowedLicenseDocument> documents)
+    {
+        var result = new Dictionary<string, AllowedLicenseDocument>(documents.Length, StringComparer.Ordinal);
+        for (var i = 0; i < documents.Length; i++) Add(result, documents[i].GetKey(), documents[i]);
+        return result;
+    }
+
+    /// <summary>Adds an entry, choosing between two for one document without regard to which came first.</summary>
+    private static void Add(Dictionary<string, AllowedLicenseDocument> documents, string key, AllowedLicenseDocument document)
+    {
+        if (!documents.TryGetValue(key, out var current) || CompareText(document, current) < 0) documents[key] = document;
+    }
+
+    private static int CompareText(AllowedLicenseDocument left, AllowedLicenseDocument right)
+    {
+        var result = (left.Title.Length == 0).CompareTo(right.Title.Length == 0);
+        if (result != 0) return result;
+        result = (left.Reason.Length == 0).CompareTo(right.Reason.Length == 0);
+        if (result != 0) return result;
+        result = string.CompareOrdinal(left.Title, right.Title);
+        if (result != 0) return result;
+        result = string.CompareOrdinal(left.Reason, right.Reason);
+        if (result != 0) return result;
+        result = string.CompareOrdinal(left.Example, right.Example);
+        return result != 0 ? result : string.CompareOrdinal(left.Path, right.Path);
+    }
+
+    private static AllowedLicenseDocument[] Order(Dictionary<string, AllowedLicenseDocument> documents)
+    {
+        if (documents.Count == 0) return [];
+
+        var keys = new string[documents.Count];
+        documents.Keys.CopyTo(keys, 0);
+        Array.Sort(keys, StringComparer.Ordinal);
+        var result = new AllowedLicenseDocument[keys.Length];
+        for (var i = 0; i < keys.Length; i++) result[i] = documents[keys[i]];
+        return result;
     }
 
     /// <summary>Builds the deterministic snapshot of every non-root component the policy allows to be acknowledged.</summary>
@@ -168,7 +325,11 @@ public sealed class LicenseBaseline
     /// Writes the baseline as deterministic UTF-8 JSON. No generation timestamp is written so that
     /// regenerating an unchanged baseline produces no diff.
     /// </summary>
-    public static byte[] Serialize(ReadOnlySpan<LicenseBaselineEntry> entries, string toolVersion, string licenseListVersion)
+    public static byte[] Serialize(
+        ReadOnlySpan<LicenseBaselineEntry> entries,
+        string toolVersion,
+        string licenseListVersion,
+        ReadOnlySpan<AllowedLicenseDocument> documents = default)
     {
         var buffer = new ArrayBufferWriter<byte>(256 + (entries.Length * 192));
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
@@ -218,11 +379,42 @@ public sealed class LicenseBaseline
             }
 
             writer.WriteEndArray();
+            if (!documents.IsEmpty) WriteDocuments(writer, documents);
             writer.WriteEndObject();
         }
 
         return buffer.WrittenSpan.ToArray();
     }
+
+    private static void WriteDocuments(Utf8JsonWriter writer, ReadOnlySpan<AllowedLicenseDocument> documents)
+    {
+        writer.WriteStartArray("allowedLicenseDocuments"u8);
+        foreach (var document in documents)
+        {
+            writer.WriteStartObject();
+            if (document.Title.Length != 0) writer.WriteString("title"u8, Readable(document.Title));
+            if (document.Reason.Length != 0) writer.WriteString("reason"u8, Readable(document.Reason));
+            writer.WriteString("contentSha256"u8, document.ContentSha256);
+            WriteStrings(writer, "declaredLicenseReferences"u8, document.DeclaredLicenseReferences);
+            WriteStrings(writer, "claims"u8, document.Claims);
+            if (document.Example.Length != 0) writer.WriteString("example"u8, Readable(document.Example));
+            if (document.Path.Length != 0) writer.WriteString("path"u8, Readable(document.Path));
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+    }
+
+    private static void WriteStrings(Utf8JsonWriter writer, ReadOnlySpan<byte> name, string[] values)
+    {
+        writer.WriteStartArray(name);
+        for (var i = 0; i < values.Length; i++) writer.WriteStringValue(Readable(values[i]));
+        writer.WriteEndArray();
+    }
+
+    /// <summary>Encodes text without escaping non-ASCII, so rewriting the file leaves what a reviewer wrote as it was.</summary>
+    private static JsonEncodedText Readable(string value)
+        => JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
 
     /// <summary>
     /// Parses a persisted baseline. An unusable document is an error rather than a silently empty
@@ -242,6 +434,7 @@ public sealed class LicenseBaseline
 
             var schemaVersion = -1;
             var keys = new HashSet<string>(StringComparer.Ordinal);
+            var documents = new Dictionary<string, AllowedLicenseDocument>(StringComparer.Ordinal);
             while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
             {
                 if (reader.ValueTextEquals("schemaVersion"u8))
@@ -255,6 +448,10 @@ public sealed class LicenseBaseline
                 else if (reader.ValueTextEquals("acknowledged"u8))
                 {
                     if (!TryReadEntries(ref reader, keys, out error)) return false;
+                }
+                else if (reader.ValueTextEquals("allowedLicenseDocuments"u8))
+                {
+                    if (!TryReadDocuments(ref reader, documents, out error)) return false;
                 }
                 else
                 {
@@ -275,7 +472,7 @@ public sealed class LicenseBaseline
                 return false;
             }
 
-            baseline = new LicenseBaseline(keys.ToFrozenSet(StringComparer.Ordinal));
+            baseline = new LicenseBaseline(keys, documents, []);
             error = string.Empty;
             return true;
         }
@@ -321,6 +518,85 @@ public sealed class LicenseBaseline
         }
 
         error = string.Empty;
+        return true;
+    }
+
+    private static bool TryReadDocuments(ref Utf8JsonReader reader, Dictionary<string, AllowedLicenseDocument> documents, out string error)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray)
+        {
+            error = "The baseline allowedLicenseDocuments value must be an array.";
+            return false;
+        }
+
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType != JsonTokenType.StartObject)
+            {
+                error = "A baseline allowedLicenseDocuments entry must be an object.";
+                return false;
+            }
+
+            string title = string.Empty, reason = string.Empty, hash = string.Empty, example = string.Empty, path = string.Empty;
+            string[] references = [], claims = [];
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                if (reader.ValueTextEquals("title"u8)) title = ReadString(ref reader);
+                else if (reader.ValueTextEquals("reason"u8)) reason = ReadString(ref reader);
+                else if (reader.ValueTextEquals("contentSha256"u8)) hash = ReadString(ref reader);
+                else if (reader.ValueTextEquals("example"u8)) example = ReadString(ref reader);
+                else if (reader.ValueTextEquals("path"u8)) path = ReadString(ref reader);
+                else if (reader.ValueTextEquals("declaredLicenseReferences"u8))
+                {
+                    if (!TryReadStrings(ref reader, out references))
+                    {
+                        error = "A baseline allowedLicenseDocuments entry must list declaredLicenseReferences as strings.";
+                        return false;
+                    }
+                }
+                else if (reader.ValueTextEquals("claims"u8))
+                {
+                    if (!TryReadStrings(ref reader, out claims))
+                    {
+                        error = "A baseline allowedLicenseDocuments entry must list claims as strings.";
+                        return false;
+                    }
+                }
+                else
+                {
+                    reader.Read();
+                    reader.Skip();
+                }
+            }
+
+            if (!AllowedLicenseDocument.TryNormalizeHash(hash, out hash))
+            {
+                error = "A baseline allowedLicenseDocuments entry must have a contentSha256 of 64 hexadecimal digits.";
+                return false;
+            }
+
+            var document = new AllowedLicenseDocument(hash, references, claims) { Title = title, Reason = reason, Example = example, Path = path };
+            Add(documents, document.GetKey(), document);
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    /// <summary>Reads a list as the distinct ordinal order it is compared in, so a hand-edited order changes nothing.</summary>
+    private static bool TryReadStrings(ref Utf8JsonReader reader, out string[] values)
+    {
+        values = [];
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) return false;
+
+        var result = new SortedSet<string>(StringComparer.Ordinal);
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType != JsonTokenType.String) return false;
+            result.Add(reader.GetString()!);
+        }
+
+        values = [.. result];
         return true;
     }
 

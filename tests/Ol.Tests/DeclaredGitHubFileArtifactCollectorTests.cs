@@ -297,6 +297,32 @@ public sealed class DeclaredGitHubFileArtifactCollectorTests
         await Assert.That(handler.Authorization).IsEqualTo("Bearer secret");
     }
 
+    [Test]
+    [Arguments(PackageArtifactEvidence.UnclassifiedMatcherId, 1)]
+    [Arguments("spdx-template", 0)]
+    public async Task Enrich_WithBundledDocument_FetchesDeclaredFileOnlyWhenTheDocumentWasNotClassified(string matcherId, int expectedRequests)
+    {
+        var handler = new GitHubContentsHandler("MIT License");
+        var (components, matcher, spdx) = CreateInputs("https://github.com/example/project/blob/v1/LICENSE");
+        components[0] = LicenseReconciler.AddCandidate(components[0], new LicenseCandidate(
+            LicenseCandidateSource.PackageArtifact,
+            LicenseCandidateKind.License,
+            default,
+            default,
+            LicenseStatus.Unknown,
+            false,
+            LicenseCandidateWarnings.SourceLicenseNotDetected,
+            new LicenseEvidence(
+                LicenseEvidenceKind.PackageArtifact,
+                PackageArtifact: PackageArtifactEvidence.Create("pkg:nuget/System.Buffers@4.5.1", "license_net.txt", "terms"u8, "test-corpus", matcherId))));
+        var collector = new DeclaredGitHubFileArtifactCollector(matcher, spdx, retryCount: 0, new HttpClient(handler), GitHubAuthentication.Create(), new Uri("https://api.github.test/"));
+
+        var result = await collector.EnrichAsync(components, concurrency: 1);
+
+        await Assert.That(handler.CallCount).IsEqualTo(expectedRequests);
+        await Assert.That(result.Components[0].Status).IsEqualTo(expectedRequests == 1 ? LicenseStatus.Matched : LicenseStatus.Unknown);
+    }
+
     private static (ScanComponent[] Components, SpdxLicenseTextMatcher Matcher, SpdxLicenseIndex Spdx) CreateInputs(string location, int count = 1)
     {
         var spdx = new SpdxLicenseIndex(["MIT"], []);

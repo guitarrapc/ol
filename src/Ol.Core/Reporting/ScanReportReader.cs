@@ -952,8 +952,9 @@ public static class ScanReportReader
     /// Restores the provenance a reader of the persisted report needs to say why a license never settled.
     /// </summary>
     /// <remarks>
-    /// Only the two facts that name a place are restored: the reference a publisher declared, and the
-    /// repository license URL GitHub answered with. Everything else in the evidence object describes how
+    /// Only what a reviewer can act on is restored: the reference a publisher declared, the repository
+    /// license URL GitHub answered with, and the package document an allowance is given to by its hash.
+    /// Everything else in the evidence object describes how
     /// the scan reached its answer, and a command evaluating a finished report cannot act on it. Skipping
     /// the whole object was what left <c>check</c> unable to reproduce the mechanism its own scan printed.
     /// </remarks>
@@ -966,6 +967,7 @@ public static class ScanReportReader
         var declaredValue = string.Empty;
         var licenseUrl = string.Empty;
         var declared = false;
+        string artifact = string.Empty, path = string.Empty, contentSha256 = string.Empty, matcher = string.Empty, corpusVersion = string.Empty;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
@@ -982,6 +984,11 @@ public static class ScanReportReader
             }
             else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
+            else if (reader.ValueTextEquals("artifact"u8)) artifact = ReadString(ref reader);
+            else if (reader.ValueTextEquals("path"u8)) path = ReadString(ref reader);
+            else if (reader.ValueTextEquals("contentSha256"u8)) contentSha256 = ReadString(ref reader);
+            else if (reader.ValueTextEquals("matcher"u8)) matcher = ReadString(ref reader);
+            else if (reader.ValueTextEquals("corpusVersion"u8)) corpusVersion = ReadString(ref reader);
             else
             {
                 reader.Read();
@@ -998,7 +1005,10 @@ public static class ScanReportReader
         return new LicenseEvidence(
             kind,
             SourceRepository: sourceRepository,
-            DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null);
+            DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
+            PackageArtifact: kind == LicenseEvidenceKind.PackageArtifact && contentSha256.Length != 0
+                ? new PackageArtifactEvidence(artifact, path, contentSha256, matcher, corpusVersion)
+                : null);
     }
 
     private static LicenseEvidenceKind ParseEvidenceKind(string value) => value switch

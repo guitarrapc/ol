@@ -23,6 +23,7 @@ internal sealed class CheckCommands
     /// <param name="verbose">Include persisted report diagnostics.</param>
     /// <param name="baseline">Repeatable baseline files acknowledging already reviewed unresolved components. A component is acknowledged when any of them states it.</param>
     /// <param name="updateBaseline">Rewrite the last baseline file, holding what the earlier ones do not already acknowledge.</param>
+    /// <param name="allowLicenseDocuments">Comma-separated SHA-256 hashes of reviewed license documents to allow. With --update-baseline they are recorded in the last baseline; otherwise they apply to this run only.</param>
     /// <param name="sarif">Write violations as SARIF to this file for CI code scanning.</param>
     /// <param name="format">Output format: text or markdown.</param>
     [Command("check")]
@@ -35,6 +36,7 @@ internal sealed class CheckCommands
         bool verbose = false,
         [InputPathsParser] string[]? baseline = null,
         bool updateBaseline = false,
+        string? allowLicenseDocuments = null,
         string? sarif = null,
         CheckFormat format = CheckFormat.Text)
     {
@@ -52,6 +54,12 @@ internal sealed class CheckCommands
         var excludedPackagePrefixes = excludePackages is null
             ? []
             : excludePackages.Split(',', StringSplitOptions.None);
+
+        if (!TryParseDocumentHashes(allowLicenseDocuments, out var documentHashes, out var documentHashError))
+        {
+            Console.Error.WriteLine($"Invalid license policy: {documentHashError}");
+            return 1;
+        }
 
         var baselinePaths = NormalizeBaselinePaths(baseline);
         if (updateBaseline && baselinePaths.Length == 0)
@@ -89,7 +97,7 @@ internal sealed class CheckCommands
 
         // An unusable baseline is a command failure rather than a silently empty baseline, so a mistyped
         // path is reported instead of changing which components fail. When updating, the last file is the
-        // one being replaced, so only the files before it are read.
+        // one being replaced, so only the files before it state what is already acknowledged.
         var readCount = updateBaseline ? baselinePaths.Length - 1 : baselinePaths.Length;
         if (!TryComposeBaselines(baselinePaths.AsSpan(0, readCount), out var acknowledgements, out var baselineError))
         {
@@ -102,14 +110,33 @@ internal sealed class CheckCommands
             // Only what the earlier files do not already state. Writing the complete snapshot would copy
             // the shared population into the file that composes with it, which is the duplication
             // composing them removes.
-            var entries = LicenseBaseline.CreateEntries(SelectUnacknowledged(components, acknowledgements), policy);
-            if (!BaselineFile.TryWrite(baselinePaths[^1], entries, licenseListVersion, out var writeError))
+            // Allowed documents are the exception: a reviewer wrote part of them, so the replaced file is
+            // read for them, and one that cannot be read is not overwritten.
+            if (!BaselineFile.TryReadReplaced(baselinePaths[^1], out var replaced, out var replacedError))
+            {
+                Console.Error.WriteLine(replacedError);
+                return 1;
+            }
+
+            if (!LicenseBaseline.TryCreateDocuments(components, policy, documentHashes, replaced is null ? [] : replaced.AllowedDocuments, out var documents, out var missingHash, acknowledgements))
+            {
+                Console.Error.WriteLine($"Invalid license policy: no unresolved component in the report carries license document {missingHash}.");
+                return 1;
+            }
+
+            var allowances = Compose(acknowledgements, LicenseBaseline.FromEntries([], documents));
+            var entries = LicenseBaseline.CreateEntries(SelectUnaccepted(components, allowances, policy), policy);
+            if (!BaselineFile.TryWrite(baselinePaths[^1], entries, documents, licenseListVersion, out var writeError))
             {
                 Console.Error.WriteLine(writeError);
                 return 1;
             }
 
-            acknowledgements = Compose(acknowledgements, LicenseBaseline.FromEntries(entries));
+            acknowledgements = Compose(allowances, LicenseBaseline.FromEntries(entries));
+        }
+        else if (documentHashes.Length != 0)
+        {
+            acknowledgements = Compose(acknowledgements, LicenseBaseline.FromDocumentHashes(documentHashes));
         }
 
         int acknowledgedCount;
@@ -136,6 +163,8 @@ internal sealed class CheckCommands
             violations = policy.Evaluate(components, default, acknowledgements, out acknowledgedCount, out policyComponentCount, out developmentAllowedComponents, out excludedCount, out ambiguityAllowedCount);
             developmentAllowedCount = developmentAllowedComponents.Length;
         }
+
+        var documentReview = LicenseDocumentReview.Create(components, violations, policy, acknowledgements);
 
         // Per-prefix attribution makes an exclusion entry that matches nothing visible, which the aggregate count cannot show.
         if (verbose && excludePackages is not null)
@@ -173,7 +202,8 @@ internal sealed class CheckCommands
                     excludePackages is null ? -1 : excludedCount,
                     ambiguityAllowedCount,
                     allowLicenses,
-                    resolvedLicenseIds);
+                    resolvedLicenseIds,
+                    documentReview);
             }
             else
             {
@@ -190,7 +220,8 @@ internal sealed class CheckCommands
                     persisted.ExcludedInputPaths,
                     persisted.View,
                     persisted.DeclaresNoComponents,
-                    verbose);
+                    verbose,
+                    documentReview);
             }
         }
         catch (IOException exception)
@@ -223,6 +254,26 @@ internal sealed class CheckCommands
         }
 
         return [.. paths];
+    }
+
+    /// <summary>Reads the allowed hashes. A supplied-but-empty entry is an error, as it is for the other lists.</summary>
+    private static bool TryParseDocumentHashes(string? value, out string[] hashes, out string error)
+    {
+        hashes = value is null ? [] : value.Split(',', StringSplitOptions.None);
+        for (var i = 0; i < hashes.Length; i++)
+        {
+            if (AllowedLicenseDocument.TryNormalizeHash(hashes[i], out var hash))
+            {
+                hashes[i] = hash;
+                continue;
+            }
+
+            error = $"--allow-license-documents entries must be SHA-256 hashes of 64 hexadecimal digits: '{hashes[i]}'";
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
     }
 
     private static string CollectResolvedLicenseIds(
@@ -272,15 +323,15 @@ internal sealed class CheckCommands
     private static LicenseBaseline Compose(LicenseBaseline? earlier, LicenseBaseline written)
         => earlier is null ? written : LicenseBaseline.Compose([earlier, written]);
 
-    /// <summary>Returns the components no already-supplied baseline acknowledges.</summary>
-    private static ScanComponent[] SelectUnacknowledged(ScanComponent[] components, LicenseBaseline? acknowledgements)
+    /// <summary>Returns the components neither acknowledged by an already-supplied baseline nor allowed by their documents.</summary>
+    private static ScanComponent[] SelectUnaccepted(ScanComponent[] components, LicenseBaseline accepted, LicenseAllowPolicy policy)
     {
-        if (acknowledgements is null || acknowledgements.Count == 0) return components;
+        if (accepted.Count == 0 && accepted.AllowedDocuments.IsEmpty) return components;
 
         var remaining = new List<ScanComponent>(components.Length);
         for (var i = 0; i < components.Length; i++)
         {
-            if (!acknowledgements.IsAcknowledged(components[i])) remaining.Add(components[i]);
+            if (!accepted.IsAcknowledged(components[i]) && !policy.IsAllowedByDocument(components[i], accepted)) remaining.Add(components[i]);
         }
 
         return [.. remaining];
@@ -346,6 +397,17 @@ internal static class ScanReportFile
 /// <summary>Reads and writes the acknowledgement baseline at the application I/O boundary.</summary>
 internal static class BaselineFile
 {
+    private static ReadOnlySpan<byte> Utf8Preamble => [0xEF, 0xBB, 0xBF];
+
+    /// <summary>Reads the file an update replaces. One that is absent or empty states nothing, so there is nothing to keep.</summary>
+    public static bool TryReadReplaced(string path, out LicenseBaseline? baseline, out string error)
+    {
+        baseline = null;
+        error = string.Empty;
+        var file = new FileInfo(path);
+        return !file.Exists || file.Length <= Utf8Preamble.Length || TryRead(path, out baseline, out error);
+    }
+
     public static bool TryRead(string path, out LicenseBaseline? baseline, out string error)
     {
         baseline = null;
@@ -360,7 +422,10 @@ internal static class BaselineFile
             return false;
         }
 
-        if (LicenseBaseline.TryParse(content, out var parsed, out var parseError))
+        // Reviewers edit this file, and an editor may add a preamble.
+        var utf8 = content.AsSpan();
+        if (utf8.StartsWith(Utf8Preamble)) utf8 = utf8[Utf8Preamble.Length..];
+        if (LicenseBaseline.TryParse(utf8, out var parsed, out var parseError))
         {
             baseline = parsed;
             error = string.Empty;
@@ -371,11 +436,11 @@ internal static class BaselineFile
         return false;
     }
 
-    public static bool TryWrite(string path, ReadOnlySpan<LicenseBaselineEntry> entries, string licenseListVersion, out string error)
+    public static bool TryWrite(string path, ReadOnlySpan<LicenseBaselineEntry> entries, ReadOnlySpan<AllowedLicenseDocument> documents, string licenseListVersion, out string error)
     {
         try
         {
-            File.WriteAllBytes(path, LicenseBaseline.Serialize(entries, ToolVersion(), licenseListVersion));
+            File.WriteAllBytes(path, LicenseBaseline.Serialize(entries, ToolVersion(), licenseListVersion, documents));
             error = string.Empty;
             return true;
         }
@@ -416,7 +481,8 @@ internal static class CheckRenderer
         string[]? excludedInputPaths = null,
         ScanReportViewScope view = default,
         bool declaresNoComponents = false,
-        bool verbose = false)
+        bool verbose = false,
+        LicenseDocumentReview? documents = null)
     {
         WriteDependencyFilter(writer, view);
         WriteExcludedInputPaths(writer, excludedInputPaths);
@@ -424,6 +490,15 @@ internal static class CheckRenderer
         WriteOptionalCount(writer, "Acknowledged by baseline: "u8, acknowledgedCount, includeZero: true);
         WriteOptionalCount(writer, "Allowed by development policy: "u8, developmentAllowedCount, includeZero: true);
         WriteOptionalCount(writer, "Allowed on every reading of ambiguous evidence: "u8, ambiguityAllowedCount, includeZero: false);
+        if (documents is { AllowedComponentCount: > 0 })
+        {
+            WriteOptionalCount(writer, "Allowed by license document: "u8, documents.AllowedComponentCount, includeZero: false);
+            WriteNewLine(writer);
+            WriteUtf8(writer, "Allowed license documents"u8);
+            WriteNewLine(writer);
+            WriteTextDocuments(writer, documents.Allowed, allowed: true);
+            WriteNewLine(writer);
+        }
 
         // A report whose input contributed no inventory proves nothing about licenses, and every count being zero
         // is exactly what a fully allowed project looks like. Stated before the allow-list result, because the
@@ -565,10 +640,122 @@ internal static class CheckRenderer
 
             if (verbose) WriteTextOrigins(writer, inventory.Contexts, originContexts);
             mechanismTally.Write(writer);
+            if (documents is { NotAllowed.Length: > 0 })
+            {
+                WriteNewLine(writer);
+                WriteUtf8(writer, "License documents not allowed (review the text, then pass its SHA-256 to --allow-license-documents)"u8);
+                WriteNewLine(writer);
+                WriteTextDocuments(writer, documents.NotAllowed, allowed: false);
+            }
         }
         finally
         {
             ArrayPool<ViolationRow>.Shared.Return(rows, clearArray: true);
+        }
+    }
+
+    /// <summary>Writes one row per document. An allowed one is named by its title, and one awaiting review by the hash to copy.</summary>
+    private static void WriteTextDocuments(IBufferWriter<byte> writer, LicenseDocumentUse[] uses, bool allowed)
+    {
+        var heading = allowed ? "License" : "SHA-256";
+        Span<int> widths = stackalloc int[] { heading.Length, "Packages"u8.Length, "Reference"u8.Length, "Claims"u8.Length, "Example"u8.Length, "Document"u8.Length };
+        foreach (var use in uses)
+        {
+            TextTable.Include(ref widths[0], allowed ? DocumentTitle(use.Document) : use.Document.ContentSha256);
+            TextTable.Include(ref widths[1], use.ComponentIndices.Length);
+            TextTable.Include(ref widths[2], string.Join(", ", use.Document.DeclaredLicenseReferences));
+            TextTable.Include(ref widths[3], string.Join(", ", use.Document.Claims));
+            TextTable.Include(ref widths[4], use.Document.Example);
+            TextTable.Include(ref widths[5], use.Document.Path);
+        }
+
+        TextTable.WriteCell(writer, heading, widths[0]);
+        TextTable.WriteCell(writer, "Packages"u8, widths[1]);
+        TextTable.WriteCell(writer, "Reference"u8, widths[2]);
+        TextTable.WriteCell(writer, "Claims"u8, widths[3]);
+        TextTable.WriteCell(writer, "Example"u8, widths[4]);
+        TextTable.WriteCell(writer, "Document"u8, widths[5], last: true);
+        WriteNewLine(writer);
+        TextTable.WriteSeparator(writer, widths);
+        foreach (var use in uses)
+        {
+            TextTable.WriteCell(writer, allowed ? DocumentTitle(use.Document) : use.Document.ContentSha256, widths[0]);
+            TextTable.WriteCell(writer, use.ComponentIndices.Length, widths[1]);
+            TextTable.WriteCell(writer, string.Join(", ", use.Document.DeclaredLicenseReferences), widths[2]);
+            TextTable.WriteCell(writer, string.Join(", ", use.Document.Claims), widths[3]);
+            TextTable.WriteCell(writer, use.Document.Example, widths[4]);
+            TextTable.WriteCell(writer, use.Document.Path, widths[5], last: true);
+            WriteNewLine(writer);
+        }
+    }
+
+    private static string DocumentTitle(AllowedLicenseDocument document)
+        => document.Title.Length == 0 ? "(untitled)" : document.Title;
+
+    private static void WriteMarkdownDocuments(IBufferWriter<byte> writer, LicenseDocumentUse[] uses, ReadOnlySpan<ScanComponent> components, bool allowed)
+    {
+        WriteUtf8(writer, allowed
+            ? "| License | Packages | Declared reference | Claims | Document |"u8
+            : "| SHA-256 | Packages | Declared reference | Claims | Document | Example |"u8);
+        WriteNewLine(writer);
+        WriteUtf8(writer, allowed ? "|---|---:|---|---|---|"u8 : "|---|---:|---|---|---|---|"u8);
+        WriteNewLine(writer);
+        foreach (var use in uses)
+        {
+            var document = use.Document;
+            WriteUtf8(writer, "| "u8);
+            WriteMarkdownValue(writer, allowed ? DocumentTitle(document) : document.ContentSha256);
+            WriteUtf8(writer, " | "u8);
+            WriteInt32(writer, use.ComponentIndices.Length);
+            WriteUtf8(writer, " | "u8);
+            WriteMarkdownValue(writer, string.Join(", ", document.DeclaredLicenseReferences));
+            WriteUtf8(writer, " | "u8);
+            WriteMarkdownValue(writer, string.Join(", ", document.Claims));
+            WriteUtf8(writer, " | `"u8);
+            WriteMarkdownValue(writer, document.Path);
+            WriteUtf8(writer, "`"u8);
+            if (allowed)
+            {
+                WriteUtf8(writer, " (`"u8);
+                WriteUtf8(writer, document.ContentSha256.AsSpan(0, 8));
+                WriteUtf8(writer, "...`)"u8);
+            }
+            else
+            {
+                WriteUtf8(writer, " | "u8);
+                WriteMarkdownValue(writer, document.Example);
+            }
+
+            WriteUtf8(writer, " |"u8);
+            WriteNewLine(writer);
+        }
+
+        foreach (var use in uses)
+        {
+            WriteNewLine(writer);
+            WriteUtf8(writer, "<details>"u8);
+            WriteNewLine(writer);
+            WriteUtf8(writer, "<summary>"u8);
+            WriteMarkdownValue(writer, allowed ? DocumentTitle(use.Document) : use.Document.ContentSha256);
+            WriteUtf8(writer, ": packages ("u8);
+            WriteInt32(writer, use.ComponentIndices.Length);
+            WriteUtf8(writer, ")</summary>"u8);
+            WriteNewLine(writer);
+            WriteNewLine(writer);
+            for (var i = 0; i < use.ComponentIndices.Length; i++)
+            {
+                ref readonly var component = ref components[use.ComponentIndices[i]];
+                if (i != 0) WriteUtf8(writer, ", "u8);
+                WriteMarkdownValue(writer, component.Name);
+                if (component.Version.IsEmpty) continue;
+                WriteUtf8(writer, " "u8);
+                WriteMarkdownValue(writer, component.Version);
+            }
+
+            WriteNewLine(writer);
+            WriteNewLine(writer);
+            WriteUtf8(writer, "</details>"u8);
+            WriteNewLine(writer);
         }
     }
 
@@ -610,7 +797,8 @@ internal static class CheckRenderer
         int excludedCount = -1,
         int ambiguityAllowedCount = 0,
         string allowLicenses = "",
-        string resolvedLicenseIds = "")
+        string resolvedLicenseIds = "",
+        LicenseDocumentReview? documents = null)
     {
         var components = report.Components;
         var summary = ScanSummary.Create(components);
@@ -638,6 +826,10 @@ internal static class CheckRenderer
         if (ambiguityAllowedCount > 0)
         {
             WriteMarkdownCountTextRow(writer, "Allowed on every ambiguous reading"u8, ambiguityAllowedCount);
+        }
+        if (documents is { AllowedComponentCount: > 0 })
+        {
+            WriteMarkdownCountTextRow(writer, "Allowed by license document"u8, documents.AllowedComponentCount);
         }
 
         if (report.DeclaresNoComponents)
@@ -713,6 +905,27 @@ internal static class CheckRenderer
             WriteUtf8(writer, "</details>"u8);
             WriteNewLine(writer);
             WriteMarkdownUsageOrigins(writer, usageOrigins, components, report.Inventory.Contexts, originIndex);
+        }
+
+        if (documents is { NotAllowed.Length: > 0 })
+        {
+            WriteNewLine(writer);
+            WriteUtf8(writer, "## License documents not allowed"u8);
+            WriteNewLine(writer);
+            WriteNewLine(writer);
+            WriteUtf8(writer, "Review the text, then pass its SHA-256 to `--allow-license-documents`."u8);
+            WriteNewLine(writer);
+            WriteNewLine(writer);
+            WriteMarkdownDocuments(writer, documents.NotAllowed, components, allowed: false);
+        }
+
+        if (documents is { AllowedComponentCount: > 0 })
+        {
+            WriteNewLine(writer);
+            WriteUtf8(writer, "## Allowed license documents"u8);
+            WriteNewLine(writer);
+            WriteNewLine(writer);
+            WriteMarkdownDocuments(writer, documents.Allowed, components, allowed: true);
         }
 
         WriteNewLine(writer);

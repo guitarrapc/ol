@@ -290,6 +290,22 @@ public sealed class ScanReportInputTests
     }
 
     [Test]
+    public async Task TryRead_WithPackageArtifactEvidence_RestoresTheDocument()
+    {
+        var hash = new string('a', 64);
+        var json = Report(Component(status: "unknown", raw: "", normalized: "")).Replace(
+            "\"deprecated\": false",
+            $"\"deprecated\": false, \"evidence\": {{ \"type\": \"package-artifact\", \"artifact\": \"pkg:npm/example@1.0.0\", \"path\": \"my_license.txt\", \"contentSha256\": \"{hash}\", \"matcher\": \"none\", \"corpusVersion\": \"5e59516\" }}",
+            StringComparison.Ordinal);
+
+        var parsed = ScanReportReader.TryRead(Encoding.UTF8.GetBytes(json), out var report, out _);
+
+        await Assert.That(parsed).IsTrue();
+        await Assert.That(report.Components[0].GetCandidate(0).Evidence.PackageArtifact)
+            .IsEqualTo(new PackageArtifactEvidence("pkg:npm/example@1.0.0", "my_license.txt", hash, "none", "5e59516"));
+    }
+
+    [Test]
     public async Task TryRead_WithAbsentLicensePlaceholder_RestoresEmptyLicense()
     {
         var json = Report(Component(license: "-", status: "unknown", raw: string.Empty, normalized: string.Empty));

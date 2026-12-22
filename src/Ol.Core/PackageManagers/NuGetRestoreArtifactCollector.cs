@@ -124,9 +124,13 @@ public static class NuGetRestoreArtifactCollector
                 targetCount++;
 
                 string[] licensePaths;
+                bool classify;
                 try
                 {
-                    licensePaths = FindLicensePaths(packageDirectory);
+                    licensePaths = FindLicensePaths(
+                        packageDirectory,
+                        PackageArtifactDocumentCollector.AcceptsUnclassifiedDocument(components[componentIndex]),
+                        out classify);
                 }
                 catch (IOException)
                 {
@@ -147,10 +151,18 @@ public static class NuGetRestoreArtifactCollector
                         var bytes = content.AsSpan(0, length);
                         var logicalPath = Path.GetRelativePath(packageDirectory, licensePath).Replace(Path.DirectorySeparatorChar, '/');
                         var artifact = components[componentIndex].Purl.ToString();
-                        var resolved = matcher.TryMatch(SkipUtf8Bom(bytes), out var licenseId, out var matchKind);
+                        var licenseId = string.Empty;
+                        var matcherId = PackageArtifactEvidence.UnclassifiedMatcherId;
+                        var resolved = false;
+                        if (classify)
+                        {
+                            resolved = matcher.TryMatch(SkipUtf8Bom(bytes), out licenseId, out var matchKind);
+                            matcherId = resolved ? matchKind.ToMatcherId() : "spdx-template";
+                        }
+
                         var evidence = new LicenseEvidence(
                             LicenseEvidenceKind.PackageArtifact,
-                            PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, resolved ? matchKind.ToMatcherId() : "spdx-template"));
+                            PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, matcherId));
                         LicenseCandidate candidate;
                         if (resolved)
                         {
@@ -337,8 +349,14 @@ public static class NuGetRestoreArtifactCollector
         return null;
     }
 
-    private static string[] FindLicensePaths(string packageDirectory)
+    /// <summary>Selects the declared document, else the conventional names, else any document named after a license.</summary>
+    /// <remarks>
+    /// The last group may hold the license of something the package bundles, so <paramref name="classify"/>
+    /// is false for it: its content is recorded for review and never decides the package's license.
+    /// </remarks>
+    private static string[] FindLicensePaths(string packageDirectory, bool acceptsUnclassified, out bool classify)
     {
+        classify = true;
         var files = Directory.GetFiles(packageDirectory, "*", SearchOption.TopDirectoryOnly);
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
         var declared = TryReadDeclaredLicensePath(packageDirectory, files);
@@ -350,6 +368,15 @@ public static class NuGetRestoreArtifactCollector
             var stem = Path.GetFileNameWithoutExtension(files[i]);
             if (Array.BinarySearch(ConventionalLicenseNames, stem, StringComparer.OrdinalIgnoreCase) < 0) continue;
             files[count++] = files[i];
+        }
+
+        if (count == 0 && acceptsUnclassified)
+        {
+            classify = false;
+            for (var i = 0; i < files.Length; i++)
+            {
+                if (PackageArtifactDocumentCollector.IsLicenseNamedDocument(files[i])) files[count++] = files[i];
+            }
         }
 
         return count == files.Length ? files : files.AsSpan(0, count).ToArray();

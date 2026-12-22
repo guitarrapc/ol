@@ -142,6 +142,124 @@ public sealed class NuGetRestoreArtifactCollectorTests
         }
     }
 
+    [Test]
+    [Arguments("dotnet_library_license.txt")]
+    [Arguments("License-Stable.rtf")]
+    [Arguments("vendor-licence.md")]
+    public async Task Collect_NonStandardLicenseName_RecordsHashWithoutClassifying(string fileName)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var (assetsPath, packageDirectory) = await CreateRestoredPackageAsync(root);
+            // A bundled third-party license is exactly what such a name may hold, so a text SPDX knows must not resolve it.
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, fileName), "MIT License", Encoding.UTF8);
+            var (spdx, matcher, components) = CreateCollectionInputs();
+
+            var result = NuGetRestoreArtifactCollector.Collect(assetsPath, components, matcher, spdx);
+
+            var candidate = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1);
+            await Assert.That(result.Summary).IsEqualTo(new NuGetArtifactCollectionSummary(1, 1, 0));
+            await Assert.That(result.Components[0].Status).IsEqualTo(LicenseStatus.Unknown);
+            await Assert.That(candidate.Evidence.PackageArtifact!.Path).IsEqualTo(fileName);
+            await Assert.That(candidate.Evidence.PackageArtifact.ContentSha256).Length().IsEqualTo(64);
+            await Assert.That(candidate.Evidence.PackageArtifact.IsUnclassified).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Collect_StandardNameBesideNonStandardName_ReadsOnlyTheStandardName()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var (assetsPath, packageDirectory) = await CreateRestoredPackageAsync(root);
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, "LICENSE"), "custom terms", Encoding.UTF8);
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, "license_net.txt"), "other terms", Encoding.UTF8);
+            var (spdx, matcher, components) = CreateCollectionInputs();
+
+            var result = NuGetRestoreArtifactCollector.Collect(assetsPath, components, matcher, spdx);
+
+            await Assert.That(result.Summary.DocumentCount).IsEqualTo(1);
+            await Assert.That(result.Components[0].GetCandidate(1).Evidence.PackageArtifact!.Path).IsEqualTo("LICENSE");
+            await Assert.That(result.Components[0].GetCandidate(1).Evidence.PackageArtifact!.IsUnclassified).IsFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    [Arguments("license.schema.json")]
+    [Arguments("licenses.dll")]
+    [Arguments("license-check.js")]
+    public async Task Collect_LicenseNamedNonDocument_IsNotRead(string fileName)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var (assetsPath, packageDirectory) = await CreateRestoredPackageAsync(root);
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, fileName), "custom terms", Encoding.UTF8);
+            var (spdx, matcher, components) = CreateCollectionInputs();
+
+            var result = NuGetRestoreArtifactCollector.Collect(assetsPath, components, matcher, spdx);
+
+            await Assert.That(result.Summary.DocumentCount).IsEqualTo(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Collect_NonStandardLicenseNameAcrossTwoInputs_RecordsOneDocument()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var (assetsPath, packageDirectory) = await CreateRestoredPackageAsync(root);
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, "dotnet_library_license.txt"), "custom terms", Encoding.UTF8);
+            var (spdx, matcher, components) = CreateCollectionInputs();
+
+            // Every project restoring the package contributes one assets file, and the component is shared between them.
+            var first = NuGetRestoreArtifactCollector.Collect(assetsPath, components, matcher, spdx);
+            var second = NuGetRestoreArtifactCollector.Collect(assetsPath, first.Components, matcher, spdx);
+
+            await Assert.That(second.Components[0].CandidateCount).IsEqualTo(2);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task Collect_NonStandardLicenseNameOfResolvedComponent_IsNotRead()
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var (assetsPath, packageDirectory) = await CreateRestoredPackageAsync(root);
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, "license_net.txt"), "custom terms", Encoding.UTF8);
+            var (spdx, matcher, components) = CreateCollectionInputs();
+            components[0] = components[0] with { Status = LicenseStatus.Matched };
+
+            var result = NuGetRestoreArtifactCollector.Collect(assetsPath, components, matcher, spdx);
+
+            await Assert.That(result.Summary.DocumentCount).IsEqualTo(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static ScanComponent CreateComponent(SpdxLicenseIndex spdx, string name, string version)
         => new(
             name,

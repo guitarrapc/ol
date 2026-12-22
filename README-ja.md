@@ -240,15 +240,17 @@ Usage: check [options...] [-h|--help] [--version]
 Check a canonical JSON scan report against allowed SPDX licenses.
 
 Options:
-  --report <string>                 Persisted canonical JSON scan report to evaluate. [Required]
-  --allow-licenses <string>         Comma-separated SPDX License Identifiers. [Required]
-  --allow-dev-licenses <string?>    Comma-separated SPDX License Identifiers additionally allowed for development-only components. [Default: null]
-  --exclude-packages <string?>      Comma-separated package URL prefixes whose components are not evaluated. A prefix may stop at the ecosystem, as in pkg:github/. [Default: null]
-  --spdx-data <string?>             Directory containing licenses.json and exceptions.json. [Default: null]
-  --verbose                         Include persisted report diagnostics.
-  --baseline <string[]?>            Repeatable baseline files acknowledging already reviewed unresolved components. A component is acknowledged when any of them states it. [Default: null]
-  --update-baseline                 Rewrite the last baseline file, holding what the earlier ones do not already acknowledge.
-  --sarif <string?>                 Write violations as SARIF to this file for CI code scanning. [Default: null]
+  --report <string>                      Persisted canonical JSON scan report to evaluate. [Required]
+  --allow-licenses <string>              Comma-separated SPDX License Identifiers. [Required]
+  --allow-dev-licenses <string?>         Comma-separated SPDX License Identifiers additionally allowed for development-only components. [Default: null]
+  --exclude-packages <string?>           Comma-separated package URL prefixes whose components are not evaluated. A prefix may stop at the ecosystem, as in pkg:github/. [Default: null]
+  --spdx-data <string?>                  Directory containing licenses.json and exceptions.json. [Default: null]
+  --verbose                              Include persisted report diagnostics.
+  --baseline <string[]?>                 Repeatable baseline files acknowledging already reviewed unresolved components. A component is acknowledged when any of them states it. [Default: null]
+  --update-baseline                      Rewrite the last baseline file, holding what the earlier ones do not already acknowledge.
+  --allow-license-documents <string?>    Comma-separated SHA-256 hashes of reviewed license documents to allow. With --update-baseline they are recorded in the last baseline; otherwise they apply to this run only. [Default: null]
+  --sarif <string?>                      Write violations as SARIF to this file for CI code scanning. [Default: null]
+  --format <CheckFormat>                 Output format: text or markdown. [Default: Text]
 ```
 
 事前に`scan`で生成したレポートと、新たに`scan`で生成したレポートを比較するには`diff`を使います。変更があったパッケージを表示します。
@@ -562,6 +564,45 @@ copyleft-lib  3.0.0    npm        pkg:npm/copyleft-lib@3.0.0  GPL-3.0-only    li
 ```
 
 承認されたコンポーネントは、レポート上では未解決のステータスと証拠をそのまま保持します。外れるのは違反という扱いだけです。バージョンが上がったり、レジストリが記載を修正したりすると指紋が一致しなくなり、そのコンポーネントは再びレビューされるまで違反に戻ります。
+
+### SPDX識別子のないライセンス文書を許可する
+
+ベンダー独自の規約のように、SPDXにないライセンスを多くのパッケージが共有することがあります。ベースラインで個別に承認すると、バージョンが上がるたびに失効します。この場合は、ライセンス文書そのものを許可します。`check`は、違反したパッケージに同梱された文書を一覧にします。
+
+```text
+License documents not allowed (review the text, then pass its SHA-256 to --allow-license-documents)
+SHA-256                                                           Packages  Reference                                      Claims  Example                           Document
+----------------------------------------------------------------  --------  ---------------------------------------------  ------  --------------------------------  --------------------------
+f1db688d8481c91a452fabcea5060a23da9ea5088329b58c478a040e2e426297  74        http://go.microsoft.com/fwlink/?LinkId=329770  -       pkg:nuget/Microsoft.CSharp@4.0.1  dotnet_library_license.txt
+```
+
+例に示されたパッケージで文書を開き、内容を確認してから、ハッシュを許可します。
+
+```bash
+ol check --report ol-report.json --allow-licenses MIT,Apache-2.0 \
+  --allow-license-documents f1db688d8481c91a452fabcea5060a23da9ea5088329b58c478a040e2e426297 \
+  --baseline ol-baseline.json --update-baseline
+```
+
+ベースラインに文書が記録されます。`title`と`reason`は自由に書き足せます。以後の更新でも残ります。
+
+```json
+"allowedLicenseDocuments": [
+  {
+    "title": "Microsoft .NET Library License",
+    "reason": "Redistribution terms reviewed",
+    "contentSha256": "f1db688d8481c91a452fabcea5060a23da9ea5088329b58c478a040e2e426297",
+    "declaredLicenseReferences": ["http://go.microsoft.com/fwlink/?LinkId=329770"],
+    "claims": [],
+    "example": "pkg:nuget/Microsoft.CSharp@4.0.1",
+    "path": "dotnet_library_license.txt"
+  }
+]
+```
+
+以後の実行では`--baseline`だけを指定します。バージョンが変わっても、文書が同じなら許可されます。文書、宣言された参照、ほかのライセンスの主張のどれかが変わると、違反に戻ります。文書を許可しても、同じコンポーネントにある禁止ライセンスは許可されません。`--update-baseline`を付けなければ、その実行だけの許可になり、文書だけを照合します。
+
+同梱文書を読むのは、NuGet、npm、Cargo、pip、Goの入力です。`scan`を実行する環境に、パッケージがインストールされている必要があります。
 
 ### 一部コンポーネントの収集または評価を除外する
 

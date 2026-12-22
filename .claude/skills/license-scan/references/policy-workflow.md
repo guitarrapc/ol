@@ -49,6 +49,22 @@ ol check --report ol-report.json --allow-licenses <ids> \
 
 A repository with nothing to acknowledge beyond the shared file keeps no file of its own. Make CI pass `--baseline` only when the file exists rather than requiring an empty one: an unresolved component fails the check whether or not a baseline was supplied, so an empty file protects nothing and is never reviewed.
 
+## Allow a shared license document
+
+When many unresolved packages bundle one license that has no SPDX identifier, allow the document instead of acknowledging every version. `check` prints a `License documents not allowed` table with the SHA-256, the declared reference, and an example package. Open the document in the example package and have a reviewer accept it, then record it:
+
+```text
+ol check --report ol-report.json \
+  --allow-licenses <approved-SPDX-ids> \
+  --allow-license-documents <sha256>,<sha256> \
+  --baseline baseline.json \
+  --update-baseline
+```
+
+Fill in `title` and `reason` in the new `allowedLicenseDocuments` entry; updates keep them. The allowance survives version changes and expires when the document, the declared references, or other license claims change. Never pass a hash only to make a check pass: the hash states that someone read the text.
+
+## Verify the baseline
+
 Verify the steady-state command without the update option:
 
 ```text
@@ -72,6 +88,6 @@ Never update a baseline automatically in CI. A failing check is the review gate.
 
 1. a dependency/evidence problem to fix;
 2. a resolved SPDX license to approve or reject through the allow-list;
-3. an inherently unresolved result to acknowledge after review.
+3. an inherently unresolved result to acknowledge, or whose license document to allow, after review.
 
 Only the third case belongs in a baseline update. Regenerate the complete baseline locally or in a reviewed maintenance workflow, inspect the diff for additions, removals, and changed fingerprints, rerun steady-state `check`, and commit the reviewed update.

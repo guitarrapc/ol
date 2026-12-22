@@ -217,6 +217,14 @@ public sealed class LicenseAllowPolicy
         return true;
     }
 
+    /// <summary>Determines whether every unresolved license document a component carries is allowed.</summary>
+    /// <remarks>
+    /// The component must be one a baseline may acknowledge, so an allowed document never excuses a forbidden
+    /// license beside it, and a component without any such document has nothing to be allowed by.
+    /// </remarks>
+    public bool IsAllowedByDocument(in ScanComponent component, LicenseBaseline baseline)
+        => baseline.HasAllowances && CanAcknowledge(component) && baseline.AllowsEveryDocument(component);
+
     /// <summary>Evaluates every non-root completed component and returns all violations in component order.</summary>
     public LicensePolicyViolation[] Evaluate(ReadOnlySpan<ScanComponent> components)
         => Evaluate(components, default, null, out _, out _, out _, out _);
@@ -353,6 +361,9 @@ public sealed class LicenseAllowPolicy
                         _ => LicensePolicyViolationKind.Error,
                     };
                 }
+
+                // A document allowance outlives a version, so it is asked first and what it covers needs no acknowledgement.
+                if (baseline is not null && IsAllowedByDocument(component, baseline)) continue;
 
                 if (baseline is not null && CanAcknowledge(component) && baseline.IsAcknowledged(component))
                 {

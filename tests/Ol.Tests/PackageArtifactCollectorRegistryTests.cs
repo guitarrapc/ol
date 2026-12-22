@@ -107,6 +107,46 @@ public sealed class PackageArtifactCollectorRegistryTests
         }
     }
 
+    [Test]
+    [Arguments("npm-package-lock", "npm", "node_modules/example")]
+    [Arguments("cargo-metadata", "cargo", "registry+https://github.com/rust-lang/crates.io-index#example@1.0.0")]
+    [Arguments("pip-inspect", "pypi", "example@1.0.0")]
+    [Arguments("go-module-graph", "golang", "example.com/module@v1.0.0")]
+    public async Task Collect_NonStandardLicenseName_RecordsUnclassifiedDocument(string formatName, string ecosystem, string sourceId)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var artifactDirectory = formatName == "npm-package-lock"
+                ? Path.Combine(root, "node_modules", "example")
+                : Path.Combine(root, "artifact");
+            Directory.CreateDirectory(artifactDirectory);
+            await File.WriteAllTextAsync(Path.Combine(artifactDirectory, "VENDOR-LICENSE.txt"), "MIT License", Encoding.UTF8);
+            await File.WriteAllTextAsync(Path.Combine(artifactDirectory, "license_check.go"), "package example", Encoding.UTF8);
+            var inputPath = Path.Combine(root, "input.json");
+            var input = CreateInput(formatName, artifactDirectory)
+                .Replace(", \"license_file\": \"legal/terms.md\"", string.Empty, StringComparison.Ordinal)
+                .Replace(", \"license_file\": [\"LICENSE.txt\"]", string.Empty, StringComparison.Ordinal);
+            await File.WriteAllTextAsync(inputPath, input, Encoding.UTF8);
+            var spdx = new SpdxLicenseIndex(["MIT"], []);
+            var matcher = new SpdxLicenseTextMatcher("test-corpus", [new("MIT", "MIT License")]);
+            var components = new[] { CreateComponent(spdx, ecosystem, sourceId) };
+            await Assert.That(PackageArtifactCollectorRegistry.Default.TryGet(new ScanInputFormat(formatName, "test", "test"), out var handler)).IsTrue();
+
+            var result = handler.Collector(inputPath, components, matcher, spdx);
+
+            await Assert.That(result.Summary).IsEqualTo(new PackageArtifactCollectionSummary(1, 1, 0));
+            await Assert.That(result.Components[0].Status).IsEqualTo(LicenseStatus.Unknown);
+            var evidence = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1).Evidence.PackageArtifact!;
+            await Assert.That(evidence.Path).IsEqualTo("VENDOR-LICENSE.txt");
+            await Assert.That(evidence.IsUnclassified).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static ScanComponent CreateComponent(SpdxLicenseIndex spdx, string ecosystem, string sourceId)
         => new(
             "example",

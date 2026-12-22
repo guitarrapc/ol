@@ -347,6 +347,12 @@ public sealed record PackageArtifactEvidence(
     string Matcher,
     string CorpusVersion)
 {
+    /// <summary>The matcher identifier of a document that was hashed but deliberately not read as a license.</summary>
+    public const string UnclassifiedMatcherId = "none";
+
+    /// <summary>Gets whether the document was recorded without asking which license it states.</summary>
+    public bool IsUnclassified => string.Equals(Matcher, UnclassifiedMatcherId, StringComparison.Ordinal);
+
     /// <summary>Creates provenance while hashing the exact document bytes once at the I/O boundary.</summary>
     /// <remarks>
     /// <paramref name="matcherId"/> records which reading of the document produced an identifier, so a

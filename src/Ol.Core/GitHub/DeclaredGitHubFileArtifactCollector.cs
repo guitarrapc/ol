@@ -244,7 +244,8 @@ public sealed class DeclaredGitHubFileArtifactCollector
         if (component.Purl.IsEmpty && component.SourceId.IsEmpty) return false;
         for (var candidateIndex = 0; candidateIndex < component.CandidateCount; candidateIndex++)
         {
-            if (component.GetCandidate(candidateIndex).Evidence.PackageArtifact is not null) return false;
+            // A document nobody classified answered nothing, so the declared file is still worth asking for.
+            if (component.GetCandidate(candidateIndex).Evidence.PackageArtifact is { IsUnclassified: false }) return false;
         }
 
         for (var candidateIndex = 0; candidateIndex < component.CandidateCount; candidateIndex++)

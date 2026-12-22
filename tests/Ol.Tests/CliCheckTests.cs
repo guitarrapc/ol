@@ -23,6 +23,7 @@ public sealed class CliCheckTests
         await Assert.That(result.Stdout).Contains("--allow-licenses <string>");
         await Assert.That(result.Stdout).Contains("Comma-separated SPDX License Identifiers. [Required]");
         await Assert.That(result.Stdout).Contains("--exclude-packages <string?>");
+        await Assert.That(result.Stdout).Contains("--allow-license-documents <string?>");
         await Assert.That(result.Stdout).DoesNotContain("--input ");
         await Assert.That(result.Stdout).DoesNotContain("--input-format");
         await Assert.That(result.Stdout).DoesNotContain("--refresh");
@@ -2130,6 +2131,197 @@ public sealed class CliCheckTests
             File.Delete(inputPath);
             if (File.Exists(baselinePath)) File.Delete(baselinePath);
         }
+    }
+
+    private const string DocumentReference = "https://example.com/license";
+    private static readonly string DocumentHash = new('a', 64);
+    private static readonly string OtherDocumentHash = new('b', 64);
+
+    [Test]
+    [Arguments("text")]
+    [Arguments("markdown")]
+    public async Task Check_WithUnallowedDocument_ShowsTheFullHashToAllow(string format)
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash), ("two", "1.0.0", DocumentHash));
+
+        var result = await files.CheckAsync("--format", format);
+
+        await Assert.That(result.ExitCode).IsEqualTo(2);
+        await Assert.That(result.Stdout).Contains("License documents not allowed");
+        await Assert.That(result.Stdout).Contains(DocumentHash);
+        await Assert.That(result.Stdout).Contains(DocumentReference);
+        await Assert.That(result.Stdout).Contains("example_license.txt");
+        await Assert.That(result.Stdout).DoesNotContain("Allowed license documents");
+    }
+
+    [Test]
+    public async Task Check_WithAllowLicenseDocuments_PassesForThatRunOnly()
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash), ("two", "1.0.0", OtherDocumentHash));
+
+        var allowed = await files.CheckAsync("--allow-license-documents", $"{DocumentHash.ToUpperInvariant()},{OtherDocumentHash}");
+        var next = await files.CheckAsync();
+
+        await Assert.That(allowed.ExitCode).IsEqualTo(0).Because(allowed.Stderr);
+        await Assert.That(allowed.Stdout).Contains("Allowed by license document: 2 components.");
+        await Assert.That(allowed.Stdout).Contains("(untitled)");
+        await Assert.That(next.ExitCode).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Check_UpdateBaselineWithAllowLicenseDocuments_AllowsLaterVersionsFromTheBaseline()
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash), ("two", "1.0.0", OtherDocumentHash));
+
+        var update = await files.CheckAsync("--allow-license-documents", DocumentHash, "--baseline", files.Baseline, "--update-baseline");
+        var baseline = await File.ReadAllTextAsync(files.Baseline);
+        await files.WriteReportAsync(("one", "2.0.0", DocumentHash));
+        var next = await files.CheckAsync("--baseline", files.Baseline);
+        await files.WriteReportAsync(("one", "2.0.0", OtherDocumentHash));
+        var changed = await files.CheckAsync("--baseline", files.Baseline);
+
+        await Assert.That(update.ExitCode).IsEqualTo(0).Because(update.Stderr);
+        await Assert.That(update.Stdout).Contains("Acknowledged by baseline: 1 component.");
+        await Assert.That(update.Stdout).Contains("Allowed by license document: 1 component.");
+        await Assert.That(baseline).Contains($"\"contentSha256\": \"{DocumentHash}\"");
+        await Assert.That(baseline).DoesNotContain("\"name\": \"one\"");
+        await Assert.That(baseline).Contains("\"name\": \"two\"");
+        await Assert.That(next.ExitCode).IsEqualTo(0).Because(next.Stdout);
+        await Assert.That(changed.ExitCode).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Check_UpdateBaseline_KeepsRecordedDocumentsAndTheirText()
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash));
+        await files.CheckAsync("--allow-license-documents", DocumentHash, "--baseline", files.Baseline, "--update-baseline");
+        var edited = (await File.ReadAllTextAsync(files.Baseline)).Replace("\"contentSha256\"", "\"title\": \"例示ライセンス\",\n      \"contentSha256\"", StringComparison.Ordinal);
+        // An editor on Windows may add a BOM when a reviewer writes the title.
+        await File.WriteAllTextAsync(files.Baseline, edited, Encoding.UTF8);
+
+        var update = await files.CheckAsync("--baseline", files.Baseline, "--update-baseline", "--format", "markdown");
+
+        await Assert.That(update.ExitCode).IsEqualTo(0).Because(update.Stderr);
+        await Assert.That(await File.ReadAllTextAsync(files.Baseline)).Contains("\"title\": \"例示ライセンス\"");
+        await Assert.That(update.Stdout).Contains("| Allowed by license document | 1 |");
+        await Assert.That(update.Stdout).Contains("## Allowed license documents");
+        await Assert.That(update.Stdout).Contains($"| 例示ライセンス | 1 | {DocumentReference} | - | `example_license.txt` (`aaaaaaaa...`) |");
+        await Assert.That(update.Stdout).Contains("<summary>例示ライセンス: packages (1)</summary>");
+    }
+
+    [Test]
+    public async Task Check_UpdateBaselineWithDocumentAllowedByAnEarlierBaseline_DoesNotCopyIt()
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash));
+        await files.CheckAsync("--allow-license-documents", DocumentHash, "--baseline", files.Baseline, "--update-baseline");
+
+        var update = await files.CheckAsync("--allow-license-documents", DocumentHash, "--baseline", files.Baseline, "--baseline", files.SecondBaseline, "--update-baseline");
+        var second = await File.ReadAllTextAsync(files.SecondBaseline);
+
+        await Assert.That(update.ExitCode).IsEqualTo(0).Because(update.Stderr);
+        await Assert.That(second).DoesNotContain("allowedLicenseDocuments");
+        await Assert.That(second).DoesNotContain("\"name\": \"one\"");
+    }
+
+    [Test]
+    public async Task Check_UpdateBaselineWithHashAbsentFromReport_ReturnsOneAndWritesNothing()
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash));
+
+        var result = await files.CheckAsync("--allow-license-documents", OtherDocumentHash, "--baseline", files.Baseline, "--update-baseline");
+
+        await Assert.That(result.ExitCode).IsEqualTo(1);
+        await Assert.That(result.Stdout).IsEmpty();
+        await Assert.That(result.Stderr).Contains(OtherDocumentHash);
+        await Assert.That(File.Exists(files.Baseline)).IsFalse();
+    }
+
+    [Test]
+    public async Task Check_UpdateBaselineOverUnreadableFile_ReturnsOneAndLeavesIt()
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash));
+        await File.WriteAllTextAsync(files.Baseline, "{ broken");
+
+        var result = await files.CheckAsync("--baseline", files.Baseline, "--update-baseline");
+
+        await Assert.That(result.ExitCode).IsEqualTo(1);
+        await Assert.That(result.Stderr).Contains("Unable to read baseline");
+        await Assert.That(await File.ReadAllTextAsync(files.Baseline)).IsEqualTo("{ broken");
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("MIT")]
+    [Arguments("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,")]
+    public async Task Check_WithInvalidAllowLicenseDocuments_ReturnsOneWithoutPolicyOutput(string value)
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash));
+
+        var result = await files.CheckAsync("--allow-license-documents", value);
+
+        await Assert.That(result.ExitCode).IsEqualTo(1);
+        await Assert.That(result.Stdout).IsEmpty();
+        await Assert.That(result.Stderr).Contains("Invalid license policy");
+    }
+
+    /// <summary>Holds one report of unresolved packages that each bundle a license document, and the baselines written from it.</summary>
+    private sealed class DocumentCheckFiles : IDisposable
+    {
+        private readonly string directory = Directory.CreateTempSubdirectory("ol-check-documents-").FullName;
+
+        public string Baseline => Path.Combine(directory, "baseline.json");
+
+        public string SecondBaseline => Path.Combine(directory, "second.json");
+
+        private string Report => Path.Combine(directory, "report.json");
+
+        public Task WriteReportAsync(params (string Name, string Version, string Hash)[] packages)
+        {
+            var components = new string[packages.Length];
+            for (var i = 0; i < packages.Length; i++)
+            {
+                var (name, version, hash) = packages[i];
+                components[i] = $$"""
+                    {
+                      "name": "{{name}}", "version": "{{version}}", "license": "(?)",
+                      "ecosystem": "nuget", "dependency": "direct", "status": "unknown",
+                      "purl": "pkg:nuget/{{name}}@{{version}}", "sourceId": "{{name}}",
+                      "licenseCandidates": [
+                        { "source": "nuget-registry", "kind": "location", "raw": "", "normalized": "", "status": "unknown", "deprecated": false,
+                          "evidence": { "type": "package-registry", "declaredLicenseReferenceKind": "location", "declaredLicenseReference": "{{DocumentReference}}" } },
+                        { "source": "package-artifact", "kind": "license", "raw": "", "normalized": "", "status": "unknown", "deprecated": false,
+                          "evidence": { "type": "package-artifact", "artifact": "pkg:nuget/{{name}}@{{version}}", "path": "example_license.txt", "contentSha256": "{{hash}}", "matcher": "none", "corpusVersion": "test" } }
+                      ],
+                      "warnings": []
+                    }
+                    """;
+            }
+
+            return File.WriteAllTextAsync(Report, $$"""
+                {
+                  "schemaVersion": 1,
+                  "metadata": {
+                    "tool": { "name": "ol", "version": "0.1.0-dev", "informationUri": "https://github.com/guitarrapc/ol" },
+                    "input": { "sourceReference": "sbom.json", "kind": "sbom", "format": "cyclonedx-json" },
+                    "spdx": { "source": "generated", "licenseListVersion": "test" }
+                  },
+                  "components": [ {{string.Join(",", components)}} ]
+                }
+                """);
+        }
+
+        public Task<(int ExitCode, string Stdout, string Stderr)> CheckAsync(params string[] args)
+            => RunOlAsync(FindRepositoryRoot(), ["check", "--report", Report, "--allow-licenses", "MIT", .. args]);
+
+        public void Dispose() => Directory.Delete(directory, recursive: true);
     }
 
     private static async Task<string> WriteNpmLockAsync(string devLicense, string runtimeLicense)

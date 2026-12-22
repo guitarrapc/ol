@@ -120,7 +120,7 @@ internal sealed class CheckCommands
 
             if (!LicenseBaseline.TryCreateDocuments(components, policy, documentHashes, replaced is null ? [] : replaced.AllowedDocuments, out var documents, out var missingHash, acknowledgements))
             {
-                Console.Error.WriteLine($"Invalid license policy: no unresolved component in the report carries license document {missingHash}.");
+                Console.Error.WriteLine($"Invalid license policy: no component a document allowance can apply to carries license document {missingHash}.");
                 return 1;
             }
 
@@ -404,17 +404,22 @@ internal static class BaselineFile
     {
         baseline = null;
         error = string.Empty;
-        var file = new FileInfo(path);
-        return !file.Exists || file.Length <= Utf8Preamble.Length || TryRead(path, out baseline, out error);
+        return !File.Exists(path) || (TryReadContent(path, out var utf8, out error) && (utf8.IsEmpty || TryParse(utf8, out baseline, out error)));
     }
 
     public static bool TryRead(string path, out LicenseBaseline? baseline, out string error)
     {
         baseline = null;
-        byte[] content;
+        return TryReadContent(path, out var utf8, out error) && TryParse(utf8, out baseline, out error);
+    }
+
+    /// <summary>Reads the file without the preamble an editor may have added.</summary>
+    private static bool TryReadContent(string path, out ReadOnlySpan<byte> utf8, out string error)
+    {
+        utf8 = default;
         try
         {
-            content = File.ReadAllBytes(path);
+            utf8 = File.ReadAllBytes(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -422,9 +427,14 @@ internal static class BaselineFile
             return false;
         }
 
-        // Reviewers edit this file, and an editor may add a preamble.
-        var utf8 = content.AsSpan();
         if (utf8.StartsWith(Utf8Preamble)) utf8 = utf8[Utf8Preamble.Length..];
+        error = string.Empty;
+        return true;
+    }
+
+    private static bool TryParse(ReadOnlySpan<byte> utf8, out LicenseBaseline? baseline, out string error)
+    {
+        baseline = null;
         if (LicenseBaseline.TryParse(utf8, out var parsed, out var parseError))
         {
             baseline = parsed;
@@ -647,6 +657,14 @@ internal static class CheckRenderer
                 WriteNewLine(writer);
                 WriteTextDocuments(writer, documents.NotAllowed, allowed: false);
             }
+
+            if (documents is { UnreadComponents.Length: > 0 })
+            {
+                WriteNewLine(writer);
+                WriteUtf8(writer, "Packages with a license document that could not be read, which no SHA-256 can allow: "u8);
+                WriteInt32(writer, documents.UnreadComponents.Length);
+                WriteNewLine(writer);
+            }
         }
         finally
         {
@@ -666,7 +684,7 @@ internal static class CheckRenderer
             TextTable.Include(ref widths[2], string.Join(", ", use.Document.DeclaredLicenseReferences));
             TextTable.Include(ref widths[3], string.Join(", ", use.Document.Claims));
             TextTable.Include(ref widths[4], use.Document.Example);
-            TextTable.Include(ref widths[5], use.Document.Path);
+            TextTable.Include(ref widths[5], TextDocumentPath(use.Document, allowed));
         }
 
         TextTable.WriteCell(writer, heading, widths[0]);
@@ -684,13 +702,17 @@ internal static class CheckRenderer
             TextTable.WriteCell(writer, string.Join(", ", use.Document.DeclaredLicenseReferences), widths[2]);
             TextTable.WriteCell(writer, string.Join(", ", use.Document.Claims), widths[3]);
             TextTable.WriteCell(writer, use.Document.Example, widths[4]);
-            TextTable.WriteCell(writer, use.Document.Path, widths[5], last: true);
+            TextTable.WriteCell(writer, TextDocumentPath(use.Document, allowed), widths[5], last: true);
             WriteNewLine(writer);
         }
     }
 
     private static string DocumentTitle(AllowedLicenseDocument document)
         => document.Title.Length == 0 ? "(untitled)" : document.Title;
+
+    /// <summary>Tells apart allowed documents that share a title or have none.</summary>
+    private static string TextDocumentPath(AllowedLicenseDocument document, bool allowed)
+        => allowed ? $"{document.Path} ({document.ContentSha256.AsSpan(0, 8)}...)" : document.Path;
 
     private static void WriteMarkdownDocuments(IBufferWriter<byte> writer, LicenseDocumentUse[] uses, ReadOnlySpan<ScanComponent> components, bool allowed)
     {
@@ -711,9 +733,8 @@ internal static class CheckRenderer
             WriteMarkdownValue(writer, string.Join(", ", document.DeclaredLicenseReferences));
             WriteUtf8(writer, " | "u8);
             WriteMarkdownValue(writer, string.Join(", ", document.Claims));
-            WriteUtf8(writer, " | `"u8);
+            WriteUtf8(writer, " | "u8);
             WriteMarkdownValue(writer, document.Path);
-            WriteUtf8(writer, "`"u8);
             if (allowed)
             {
                 WriteUtf8(writer, " (`"u8);
@@ -742,21 +763,26 @@ internal static class CheckRenderer
             WriteUtf8(writer, ")</summary>"u8);
             WriteNewLine(writer);
             WriteNewLine(writer);
-            for (var i = 0; i < use.ComponentIndices.Length; i++)
-            {
-                ref readonly var component = ref components[use.ComponentIndices[i]];
-                if (i != 0) WriteUtf8(writer, ", "u8);
-                WriteMarkdownValue(writer, component.Name);
-                if (component.Version.IsEmpty) continue;
-                WriteUtf8(writer, " "u8);
-                WriteMarkdownValue(writer, component.Version);
-            }
-
-            WriteNewLine(writer);
+            WriteMarkdownPackages(writer, use.ComponentIndices, components);
             WriteNewLine(writer);
             WriteUtf8(writer, "</details>"u8);
             WriteNewLine(writer);
         }
+    }
+
+    private static void WriteMarkdownPackages(IBufferWriter<byte> writer, int[] componentIndices, ReadOnlySpan<ScanComponent> components)
+    {
+        for (var i = 0; i < componentIndices.Length; i++)
+        {
+            ref readonly var component = ref components[componentIndices[i]];
+            if (i != 0) WriteUtf8(writer, ", "u8);
+            WriteMarkdownValue(writer, component.Name);
+            if (component.Version.IsEmpty) continue;
+            WriteUtf8(writer, " "u8);
+            WriteMarkdownValue(writer, component.Version);
+        }
+
+        WriteNewLine(writer);
     }
 
     private static void WriteTextOrigins(IBufferWriter<byte> writer, DependencyResolutionContext[] contexts, List<int> originContexts)
@@ -917,6 +943,16 @@ internal static class CheckRenderer
             WriteNewLine(writer);
             WriteNewLine(writer);
             WriteMarkdownDocuments(writer, documents.NotAllowed, components, allowed: false);
+        }
+
+        if (documents is { UnreadComponents.Length: > 0 })
+        {
+            WriteNewLine(writer);
+            WriteUtf8(writer, "## Unread license documents"u8);
+            WriteNewLine(writer);
+            WriteNewLine(writer);
+            WriteUtf8(writer, "These packages have a license document that could not be read, which no SHA-256 can allow: "u8);
+            WriteMarkdownPackages(writer, documents.UnreadComponents, components);
         }
 
         if (documents is { AllowedComponentCount: > 0 })

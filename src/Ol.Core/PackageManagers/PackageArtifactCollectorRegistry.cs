@@ -113,22 +113,38 @@ internal static class PackageArtifactDocumentCollector
         var extension = Path.GetExtension(name);
         var stem = Path.GetFileNameWithoutExtension(name);
         return (stem.Contains("license", StringComparison.OrdinalIgnoreCase) || stem.Contains("licence", StringComparison.OrdinalIgnoreCase))
-            && (extension.IsEmpty
-                || extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".md", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".rst", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".rtf", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".html", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase));
+            && (IsDocumentExtension(extension) || EndsWithVersion(stem, extension));
     }
+
+    /// <summary>Determines whether a file has a conventional license name, whatever its extension.</summary>
+    internal static bool HasConventionalName(string path)
+        => Array.BinarySearch(ConventionalLicenseNames, Path.GetFileNameWithoutExtension(path), StringComparer.OrdinalIgnoreCase) >= 0;
+
+    /// <summary>Determines whether a conventionally named file is a document, so that <c>license.js</c> does not hide the license beside it.</summary>
+    internal static bool IsConventionalDocument(string path)
+        => HasConventionalName(path) && IsDocumentExtension(Path.GetExtension(path.AsSpan()));
+
+    private static bool IsDocumentExtension(ReadOnlySpan<char> extension)
+        => extension.IsEmpty
+            || extension.Equals(".txt", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".md", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".rst", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".rtf", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".htm", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".html", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Recognizes the end of <c>LICENSE-2.0</c>. A digit is required on both sides, because <c>license.so.1</c> is not a version of a license.</summary>
+    private static bool EndsWithVersion(ReadOnlySpan<char> stem, ReadOnlySpan<char> extension)
+        => extension.Length > 1 && !extension[1..].ContainsAnyExceptInRange('0', '9') && !stem.IsEmpty && char.IsAsciiDigit(stem[^1]);
 
     internal static PackageArtifactCollectionSummary CollectConventional(
         string packageDirectory,
         ScanComponent[] components,
         int componentIndex,
         SpdxLicenseTextMatcher matcher,
-        SpdxLicenseIndex spdxLicenseIndex)
+        SpdxLicenseIndex spdxLicenseIndex,
+        string? collectedPath = null)
     {
         string[] files;
         try
@@ -147,22 +163,24 @@ internal static class PackageArtifactDocumentCollector
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
         var documentCount = 0;
         var matchedCount = 0;
-        var hasConventionalName = false;
+        var hasConventionalDocument = false;
+        // Asked before the loop, because a document of this package recorded there must not count as one recorded by an earlier input.
+        var acceptsUnclassified = AcceptsUnclassifiedDocument(components[componentIndex]);
         for (var index = 0; index < files.Length; index++)
         {
-            var stem = Path.GetFileNameWithoutExtension(files[index]);
-            if (Array.BinarySearch(ConventionalLicenseNames, stem, StringComparer.OrdinalIgnoreCase) < 0) continue;
-            hasConventionalName = true;
+            if (!HasConventionalName(files[index])) continue;
+            hasConventionalDocument |= IsConventionalDocument(files[index]);
+            if (collectedPath is not null && PathEquals(GetLogicalPath(packageDirectory, files[index]), collectedPath)) continue;
             if (!TryCollectFile(packageDirectory, files[index], components, componentIndex, matcher, spdxLicenseIndex, out var matched)) continue;
             documentCount++;
             if (matched) matchedCount++;
         }
 
-        if (!hasConventionalName && AcceptsUnclassifiedDocument(components[componentIndex]))
+        if (!hasConventionalDocument && acceptsUnclassified && components[componentIndex].Status != LicenseStatus.Matched)
         {
             for (var index = 0; index < files.Length; index++)
             {
-                if (!IsLicenseNamedDocument(files[index])) continue;
+                if (!IsLicenseNamedDocument(files[index]) || HasConventionalName(files[index])) continue;
                 if (TryCollectFile(packageDirectory, files[index], components, componentIndex, matcher, spdxLicenseIndex, out _, classify: false)) documentCount++;
             }
         }
@@ -187,6 +205,13 @@ internal static class PackageArtifactDocumentCollector
         return TryCollectFile(packageDirectory, path, components, componentIndex, matcher, spdxLicenseIndex, out var matched)
             ? new PackageArtifactCollectionSummary(1, 1, matched ? 1 : 0)
             : new PackageArtifactCollectionSummary(1, 0, 0);
+    }
+
+    /// <summary>Records a declared file that is not where the package says. A path leaving the package is not repeated in the evidence.</summary>
+    internal static void AddMissing(string packageDirectory, ReadOnlySpan<byte> relativePathUtf8, ScanComponent[] components, int componentIndex, string corpusVersion)
+    {
+        var path = TryResolveContainedPath(packageDirectory, System.Text.Encoding.UTF8.GetString(relativePathUtf8));
+        AddUnread(components, componentIndex, path is null ? "(outside the package)" : GetLogicalPath(packageDirectory, path), corpusVersion);
     }
 
     internal static PackageArtifactCollectionSummary Add(PackageArtifactCollectionSummary left, PackageArtifactCollectionSummary right)
@@ -217,14 +242,17 @@ internal static class PackageArtifactDocumentCollector
         bool classify = true)
     {
         matched = false;
-        if (!TryReadBounded(licensePath, matcher.MaximumTextBytes, out var content, out var length)) return false;
+        if (!TryReadBounded(licensePath, matcher.MaximumTextBytes, out var content, out var length))
+        {
+            AddUnread(packageDirectory, licensePath, components, componentIndex, matcher.CorpusVersion);
+            return false;
+        }
+
         try
         {
             var bytes = content.AsSpan(0, length);
-            var logicalPath = Path.GetRelativePath(packageDirectory, licensePath).Replace(Path.DirectorySeparatorChar, '/');
-            var artifact = components[componentIndex].Purl.IsEmpty
-                ? components[componentIndex].SourceId.ToString()
-                : components[componentIndex].Purl.ToString();
+            var logicalPath = GetLogicalPath(packageDirectory, licensePath);
+            var artifact = GetArtifact(components[componentIndex]);
             var licenseId = string.Empty;
             var matcherId = PackageArtifactEvidence.UnclassifiedMatcherId;
             if (classify)
@@ -255,7 +283,7 @@ internal static class PackageArtifactDocumentCollector
                     default,
                     LicenseStatus.Unknown,
                     false,
-                    LicenseCandidateWarnings.SourceLicenseNotDetected,
+                    classify ? LicenseCandidateWarnings.SourceLicenseNotDetected : LicenseCandidateWarnings.None,
                     evidence);
             }
 
@@ -268,16 +296,42 @@ internal static class PackageArtifactDocumentCollector
         }
     }
 
-    private static string? TryResolveContainedFile(string packageDirectory, string relativePath)
+    /// <summary>Records a selected document that could not be read, so its absence is not mistaken for a package without one.</summary>
+    internal static void AddUnread(string packageDirectory, string licensePath, ScanComponent[] components, int componentIndex, string corpusVersion)
+        => AddUnread(components, componentIndex, GetLogicalPath(packageDirectory, licensePath), corpusVersion);
+
+    private static void AddUnread(ScanComponent[] components, int componentIndex, string logicalPath, string corpusVersion)
     {
-        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathFullyQualified(relativePath)) return null;
+        var evidence = new LicenseEvidence(
+            LicenseEvidenceKind.PackageArtifact,
+            PackageArtifact: PackageArtifactEvidence.CreateUnread(GetArtifact(components[componentIndex]), logicalPath, corpusVersion));
+        components[componentIndex] = LicenseReconciler.AddCandidate(
+            components[componentIndex],
+            new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None, evidence));
+    }
+
+    private static bool PathEquals(string left, string right)
+        => string.Equals(left, right, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static string GetLogicalPath(string packageDirectory, string licensePath)
+        => Path.GetRelativePath(packageDirectory, licensePath).Replace(Path.DirectorySeparatorChar, '/');
+
+    private static string GetArtifact(in ScanComponent component)
+        => component.Purl.IsEmpty ? component.SourceId.ToString() : component.Purl.ToString();
+
+    private static string? TryResolveContainedFile(string packageDirectory, string relativePath)
+        => TryResolveContainedPath(packageDirectory, relativePath) is { } path && File.Exists(path) ? path : null;
+
+    private static string? TryResolveContainedPath(string packageDirectory, string relativePath)
+    {
+        // A package writes this path, and a null character in it would make the path functions throw and end the whole scan.
+        if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Contains('\0') || Path.IsPathFullyQualified(relativePath)) return null;
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(packageDirectory));
         var candidate = Path.GetFullPath(Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar)));
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         return candidate.Length > root.Length
             && candidate.StartsWith(root, comparison)
             && Path.EndsInDirectorySeparator(candidate.AsSpan(0, root.Length + 1))
-            && File.Exists(candidate)
             ? candidate
             : null;
     }
@@ -347,6 +401,19 @@ internal static class PackageArtifactComponentIndex
             if (stored == 0) return -1;
             var index = stored - 1;
             if (components[index].SourceId.Span.SequenceEqual(sourceId)) return index;
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// <summary>Marks every component with this source id and version. Components of several inputs can share a source id.</summary>
+    internal static void Mark(ReadOnlySpan<ScanComponent> components, ReadOnlySpan<int> table, ReadOnlySpan<byte> sourceId, ReadOnlySpan<byte> version, Span<bool> marks)
+    {
+        var mask = table.Length - 1;
+        var slot = (int)(Fnv1a.Hash(sourceId) & (uint)mask);
+        while (table[slot] != 0)
+        {
+            var index = table[slot] - 1;
+            if (components[index].SourceId.Span.SequenceEqual(sourceId) && components[index].Version.Span.SequenceEqual(version)) marks[index] = true;
             slot = (slot + 1) & mask;
         }
     }

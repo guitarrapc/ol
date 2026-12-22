@@ -1,10 +1,10 @@
 # Policy and baseline workflow
 
-Use a baseline to acknowledge reviewed unresolved evidence, not to declare a license allowed. Keep the SPDX allow-list, baseline, and scan report conceptually separate:
+Use a baseline to accept reviewed unresolved evidence or license documents, not to declare an SPDX license allowed. Keep the SPDX allow-list, baseline, and scan report conceptually separate:
 
 - The scan report records dependency and license evidence.
 - The allow-list states which resolved SPDX licenses policy permits.
-- The baseline fingerprints unresolved evidence that reviewers accept without pretending it resolved.
+- The baseline records the unresolved evidence and the license documents that reviewers accept, without pretending they resolved.
 
 ## Triage check results
 
@@ -34,7 +34,7 @@ ol check --report ol-report.json \
   --update-baseline
 ```
 
-`--update-baseline` replaces the file; it does not append one exception. Inspect the generated raw evidence and fingerprints, verify that forbidden resolved licenses and errors remain violations, then commit `baseline.json` with the policy change.
+`--update-baseline` replaces the acknowledgements and keeps allowed license documents; it does not append one exception. Inspect the generated raw evidence and fingerprints, verify that forbidden resolved licenses and errors remain violations, then commit `baseline.json` with the policy change.
 
 ## Compose a shared baseline with a local one
 
@@ -51,7 +51,7 @@ A repository with nothing to acknowledge beyond the shared file keeps no file of
 
 ## Allow a shared license document
 
-When many unresolved packages bundle one license that has no SPDX identifier, allow the document instead of acknowledging every version. `check` prints a `License documents not allowed` table with the SHA-256, the declared reference, and an example package. Open the document in the example package and have a reviewer accept it, then record it:
+When many unresolved packages bundle one license that has no SPDX identifier, allow the document instead of acknowledging every version. `check` prints a `License documents not allowed` table with the SHA-256, the declared reference, and an example package. Open the document in the example package, or at the declared reference when it is a GitHub file, and have a reviewer accept it, then record it. A package reported with a document that could not be read cannot be allowed this way. Repair the collection or acknowledge the component.
 
 ```text
 ol check --report ol-report.json \
@@ -73,7 +73,7 @@ ol check --report ol-report.json \
   --baseline baseline.json
 ```
 
-Changed component identity, status, or evidence changes its fingerprint and expires the acknowledgement. New unresolved components are not accepted by an existing baseline.
+Changed component identity, status, or evidence changes its fingerprint and expires the acknowledgement. A new unresolved component is accepted only when a recorded license document allows it.
 
 ## Run in CI
 

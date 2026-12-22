@@ -20,7 +20,6 @@ public readonly record struct NuGetArtifactCollection(ScanComponent[] Components
 /// </remarks>
 public static class NuGetRestoreArtifactCollector
 {
-    private static readonly string[] ConventionalLicenseNames = ["COPYING", "LICENCE", "LICENSE", "UNLICENSE"];
 
     /// <summary>Matches bounded license documents from already-restored package directories.</summary>
     public static NuGetArtifactCollection Collect(
@@ -124,13 +123,13 @@ public static class NuGetRestoreArtifactCollector
                 targetCount++;
 
                 string[] licensePaths;
-                bool classify;
+                int classifiedCount;
                 try
                 {
                     licensePaths = FindLicensePaths(
                         packageDirectory,
                         PackageArtifactDocumentCollector.AcceptsUnclassifiedDocument(components[componentIndex]),
-                        out classify);
+                        out classifiedCount);
                 }
                 catch (IOException)
                 {
@@ -144,7 +143,14 @@ public static class NuGetRestoreArtifactCollector
                 for (var pathIndex = 0; pathIndex < licensePaths.Length; pathIndex++)
                 {
                     var licensePath = licensePaths[pathIndex];
-                    if (!TryReadBounded(licensePath, matcher.MaximumTextBytes, out var content, out var length)) continue;
+                    var classify = pathIndex < classifiedCount;
+                    if (!classify && components[componentIndex].Status == LicenseStatus.Matched) break;
+                    if (!TryReadBounded(licensePath, matcher.MaximumTextBytes, out var content, out var length))
+                    {
+                        PackageArtifactDocumentCollector.AddUnread(packageDirectory, licensePath, components, componentIndex, matcher.CorpusVersion);
+                        continue;
+                    }
+
                     try
                     {
                         documentCount++;
@@ -183,7 +189,7 @@ public static class NuGetRestoreArtifactCollector
                                 default,
                                 LicenseStatus.Unknown,
                                 false,
-                                LicenseCandidateWarnings.SourceLicenseNotDetected,
+                                classify ? LicenseCandidateWarnings.SourceLicenseNotDetected : LicenseCandidateWarnings.None,
                                 evidence);
                         }
 
@@ -351,35 +357,37 @@ public static class NuGetRestoreArtifactCollector
 
     /// <summary>Selects the declared document, else the conventional names, else any document named after a license.</summary>
     /// <remarks>
-    /// The last group may hold the license of something the package bundles, so <paramref name="classify"/>
-    /// is false for it: its content is recorded for review and never decides the package's license.
+    /// The last group may hold the license of something the package bundles, so it comes after the first
+    /// <paramref name="classifiedCount"/> paths: its content is recorded for review and never decides the
+    /// package's license. A conventional name on a file that is no document does not rule that group out.
     /// </remarks>
-    private static string[] FindLicensePaths(string packageDirectory, bool acceptsUnclassified, out bool classify)
+    private static string[] FindLicensePaths(string packageDirectory, bool acceptsUnclassified, out int classifiedCount)
     {
-        classify = true;
+        classifiedCount = 1;
         var files = Directory.GetFiles(packageDirectory, "*", SearchOption.TopDirectoryOnly);
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
         var declared = TryReadDeclaredLicensePath(packageDirectory, files);
         if (declared is not null) return [declared];
 
-        var count = 0;
-        for (var i = 0; i < files.Length; i++)
+        var selected = new List<string>();
+        var hasConventionalDocument = false;
+        foreach (var file in files)
         {
-            var stem = Path.GetFileNameWithoutExtension(files[i]);
-            if (Array.BinarySearch(ConventionalLicenseNames, stem, StringComparer.OrdinalIgnoreCase) < 0) continue;
-            files[count++] = files[i];
+            if (!PackageArtifactDocumentCollector.HasConventionalName(file)) continue;
+            selected.Add(file);
+            hasConventionalDocument |= PackageArtifactDocumentCollector.IsConventionalDocument(file);
         }
 
-        if (count == 0 && acceptsUnclassified)
+        classifiedCount = selected.Count;
+        if (acceptsUnclassified && !hasConventionalDocument)
         {
-            classify = false;
-            for (var i = 0; i < files.Length; i++)
+            foreach (var file in files)
             {
-                if (PackageArtifactDocumentCollector.IsLicenseNamedDocument(files[i])) files[count++] = files[i];
+                if (PackageArtifactDocumentCollector.IsLicenseNamedDocument(file) && !PackageArtifactDocumentCollector.HasConventionalName(file)) selected.Add(file);
             }
         }
 
-        return count == files.Length ? files : files.AsSpan(0, count).ToArray();
+        return [.. selected];
     }
 
     private static string? TryReadDeclaredLicensePath(string packageDirectory, ReadOnlySpan<string> files)

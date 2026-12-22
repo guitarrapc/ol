@@ -21,7 +21,7 @@ public readonly record struct DeclaredGitHubFileArtifactCollection(
     ScanComponent[] Components,
     DeclaredGitHubFileArtifactCollectionSummary Summary);
 
-/// <summary>Fetches exact GitHub file URLs only when no package-artifact document was already collected.</summary>
+/// <summary>Fetches exact GitHub file URLs only when no package-artifact document was already read as a license.</summary>
 public sealed class DeclaredGitHubFileArtifactCollector
 {
     private const int LinearPlanningComponentLimit = 8;
@@ -111,6 +111,10 @@ public sealed class DeclaredGitHubFileArtifactCollector
             components[0] = LicenseReconciler.AddCandidate(components[0], candidate);
             matched = candidate.Status == LicenseStatus.Matched ? 1 : 0;
         }
+        else if (lookup.FetchError)
+        {
+            components[0] = LicenseReconciler.AddCandidate(components[0], CreateUnreadCandidate(components[0], target));
+        }
 
         return new DeclaredGitHubFileArtifactCollection(
             components,
@@ -156,7 +160,14 @@ public sealed class DeclaredGitHubFileArtifactCollector
             for (var componentIndex = 0; componentIndex < components.Length; componentIndex++)
             {
                 var targetIndex = componentTargetIndexes[componentIndex];
-                if (targetIndex < 0 || !results[targetIndex].HasDocument) continue;
+                if (targetIndex < 0) continue;
+                if (results[targetIndex].FetchError)
+                {
+                    components[componentIndex] = LicenseReconciler.AddCandidate(components[componentIndex], CreateUnreadCandidate(components[componentIndex], targets[targetIndex]));
+                    continue;
+                }
+
+                if (!results[targetIndex].HasDocument) continue;
                 var candidate = CreateCandidate(components[componentIndex], targets[targetIndex], results[targetIndex].Result);
                 components[componentIndex] = LicenseReconciler.AddCandidate(components[componentIndex], candidate);
                 if (candidate.Status == LicenseStatus.Matched) matchedCount++;
@@ -324,7 +335,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
         in DeclaredGitHubFileTarget target,
         in DeclaredGitHubFileResult result)
     {
-        var artifact = component.Purl.IsEmpty ? component.SourceId.ToString() : component.Purl.ToString();
+        var artifact = GetArtifact(component);
         var evidence = new LicenseEvidence(
             LicenseEvidenceKind.PackageArtifact,
             PackageArtifact: new PackageArtifactEvidence(
@@ -353,6 +364,23 @@ public sealed class DeclaredGitHubFileArtifactCollector
             LicenseCandidateWarnings.SourceLicenseNotDetected,
             evidence);
     }
+
+    /// <summary>Records a declared file whose content is unknown, so a document found elsewhere is not accepted in its place.</summary>
+    private LicenseCandidate CreateUnreadCandidate(in ScanComponent component, in DeclaredGitHubFileTarget target)
+        => new(
+            LicenseCandidateSource.PackageArtifact,
+            LicenseCandidateKind.Fetch,
+            default,
+            default,
+            LicenseStatus.Unknown,
+            false,
+            LicenseCandidateWarnings.SourceRepositoryFetchFailed,
+            new LicenseEvidence(
+                LicenseEvidenceKind.PackageArtifact,
+                PackageArtifact: PackageArtifactEvidence.CreateUnread(GetArtifact(component), target.Path, matcher.CorpusVersion)));
+
+    private static string GetArtifact(in ScanComponent component)
+        => component.Purl.IsEmpty ? component.SourceId.ToString() : component.Purl.ToString();
 
     private readonly record struct FileLookupResult(
         DeclaredGitHubFileResult Result,

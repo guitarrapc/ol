@@ -337,7 +337,7 @@ public sealed record SourceRepositoryEvidence(
 /// <summary>Contains auditable provenance for a license document read from a package artifact.</summary>
 /// <param name="Artifact">The logical versioned artifact identity, normally a purl.</param>
 /// <param name="Path">The logical path inside the artifact, never an absolute local path.</param>
-/// <param name="ContentSha256">The lowercase SHA-256 of the exact document bytes.</param>
+/// <param name="ContentSha256">The lowercase SHA-256 of the exact document bytes, or empty when the document could not be read.</param>
 /// <param name="Matcher">The stable matcher identifier.</param>
 /// <param name="CorpusVersion">The version of the SPDX template corpus used to classify the document.</param>
 public sealed record PackageArtifactEvidence(
@@ -347,10 +347,10 @@ public sealed record PackageArtifactEvidence(
     string Matcher,
     string CorpusVersion)
 {
-    /// <summary>The matcher identifier of a document that was hashed but deliberately not read as a license.</summary>
+    /// <summary>The matcher identifier of a document whose license was not asked for, or that could not be read.</summary>
     public const string UnclassifiedMatcherId = "none";
 
-    /// <summary>Gets whether the document was recorded without asking which license it states.</summary>
+    /// <summary>Gets whether the document was recorded without a reading of which license it states.</summary>
     public bool IsUnclassified => string.Equals(Matcher, UnclassifiedMatcherId, StringComparison.Ordinal);
 
     /// <summary>Creates provenance while hashing the exact document bytes once at the I/O boundary.</summary>
@@ -368,5 +368,14 @@ public sealed record PackageArtifactEvidence(
         Span<byte> hash = stackalloc byte[32];
         System.Security.Cryptography.SHA256.HashData(content, hash);
         return new PackageArtifactEvidence(artifact, path, Convert.ToHexStringLower(hash), matcherId, corpusVersion);
+    }
+
+    /// <summary>Creates provenance for a document that exists but could not be read.</summary>
+    /// <remarks>Without a hash no allowance can cover it, so a component carrying it is not accepted on the documents beside it alone.</remarks>
+    public static PackageArtifactEvidence CreateUnread(string artifact, string path, string corpusVersion)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(artifact);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        return new PackageArtifactEvidence(artifact, path, string.Empty, UnclassifiedMatcherId, corpusVersion);
     }
 }

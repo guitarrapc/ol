@@ -44,6 +44,19 @@ public sealed class AllowedLicenseDocumentTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Evaluate_WithAddedReference_Fails(bool hadReference)
+    {
+        var recorded = hadReference ? Component("1.0.0", Document(HashA), Declared(Reference)) : Component("1.0.0", Document(HashA));
+        var component = hadReference
+            ? Component("2.0.0", Document(HashA), Declared(Reference), Declared("https://example.com/other"))
+            : Component("2.0.0", Document(HashA), Declared(Reference));
+
+        await Assert.That(IsAllowed(Allow(recorded, HashA), component)).IsFalse();
+    }
+
+    [Test]
     public async Task Evaluate_WithNewClaim_Fails()
     {
         var baseline = Allow(Component("1.0.0", Document(HashA)), HashA);
@@ -105,6 +118,75 @@ public sealed class AllowedLicenseDocumentTests
         await Assert.That(IsAllowed(LicenseBaseline.FromDocumentHashes([HashA]), component)).IsFalse();
     }
 
+    // The reconciler reports a failed collection only when no other candidate decides the status, so the component stays ambiguous here.
+    [Test]
+    public async Task Evaluate_WithCollectionErrorHiddenByAnotherClaim_Fails()
+    {
+        var failed = Claim(string.Empty) with { Kind = LicenseCandidateKind.Fetch, Status = LicenseStatus.Error };
+        var component = Component("1.0.0", Document(HashA), Claim("Custom"), failed) with { Status = LicenseStatus.Ambiguous };
+
+        await Assert.That(IsAllowed(LicenseBaseline.FromDocumentHashes([HashA]), component)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("GPL-3.0-only; MIT")]
+    [Arguments("GPL-3.0-only; Apache-2.0")]
+    public async Task Evaluate_WithListingNamingAForbiddenLicense_Fails(string listing)
+    {
+        var spdx = new SpdxLicenseIndex(["MIT", "GPL-3.0-only", "Apache-2.0"], []);
+        var component = Component("1.0.0", Document(HashA), LicenseCandidateFactory.CreateLicenseSet(LicenseCandidateSource.DepsDev, Utf8Slice.FromString(listing), spdx)) with { Status = LicenseStatus.Ambiguous };
+        LicenseAllowPolicy.TryCreate(["MIT"], spdx, out var policy, out _);
+
+        await Assert.That(policy.CanAcknowledge(component)).IsTrue();
+        await Assert.That(policy.Evaluate([component], LicenseBaseline.FromDocumentHashes([HashA]), out _)).Count().IsEqualTo(1);
+    }
+
+    // One member that resolves to nothing leaves the listing an ordinary claim.
+    [Test]
+    [Arguments("GPL-3.0-only; non-standard", false)]
+    [Arguments("non-standard; gpl-3.0-only", false)]
+    [Arguments("GPL-3.0-only; Custom OR Other", false)]
+    [Arguments("MIT; non-standard", true)]
+    public async Task Evaluate_WithListingHoldingAnUnresolvedMember_FailsWhenAnotherIsForbidden(string listing, bool allowed)
+    {
+        var candidate = LicenseCandidateFactory.CreateLicenseSet(LicenseCandidateSource.DepsDev, Utf8Slice.FromString(listing), Spdx);
+        var component = Component("1.0.0", Document(HashA), candidate) with { Status = LicenseStatus.Ambiguous };
+
+        await Assert.That(candidate.Kind).IsEqualTo(LicenseCandidateKind.License);
+        await Assert.That(IsAllowed(LicenseBaseline.FromDocumentHashes([HashA]), component)).IsEqualTo(allowed);
+    }
+
+    [Test]
+    public async Task Evaluate_WithAnotherDocumentThatCouldNotBeRead_Fails()
+    {
+        await Assert.That(IsAllowed(LicenseBaseline.FromDocumentHashes([HashA]), Component("1.0.0", Document(HashA), Document(string.Empty)))).IsFalse();
+    }
+
+    [Test]
+    public async Task Evaluate_WithRecordedClaimMissing_Fails()
+    {
+        var baseline = Allow(Component("1.0.0", Document(HashA), Claim("Custom")), HashA);
+
+        await Assert.That(IsAllowed(baseline, Component("2.0.0", Document(HashA)))).IsFalse();
+    }
+
+    [Test]
+    [Arguments(LicenseCandidateKind.License, false)]
+    [Arguments(LicenseCandidateKind.Id, false)]
+    [Arguments(LicenseCandidateKind.Name, false)]
+    [Arguments(LicenseCandidateKind.Expression, false)]
+    [Arguments(LicenseCandidateKind.Declared, false)]
+    [Arguments(LicenseCandidateKind.Concluded, false)]
+    [Arguments(LicenseCandidateKind.Unavailable, true)]
+    [Arguments(LicenseCandidateKind.Unsupported, true)]
+    [Arguments(LicenseCandidateKind.Location, true)]
+    public async Task Evaluate_WithNewCandidate_FailsOnlyWhenItsKindStatesALicense(LicenseCandidateKind kind, bool allowed)
+    {
+        var baseline = Allow(Component("1.0.0", Document(HashA)), HashA);
+
+        await Assert.That(IsAllowed(baseline, Component("2.0.0", Document(HashA), Claim("Custom") with { Kind = kind }))).IsEqualTo(allowed);
+    }
+
     [Test]
     public async Task Evaluate_WithCollectionError_Fails()
     {
@@ -134,6 +216,79 @@ public sealed class AllowedLicenseDocumentTests
 
         await Assert.That(violations).IsEmpty();
         await Assert.That(acknowledgedCount).IsEqualTo(0);
+    }
+
+    // Presentation.
+
+    [Test]
+    public async Task Review_GroupsPackagesPerDocumentAndSeparatesWhatIsNotAllowed()
+    {
+        ScanComponent[] components =
+        [
+            Component("1.0.0", Document(HashB)),
+            Component("2.0.0", Document(HashA), Document(HashA)),
+            Component("3.0.0", Document(HashA)),
+            Component("4.0.0", Document(HashA), Document(HashB)),
+            Component("5.0.0", Document(HashA), Normalized("GPL-3.0-only")),
+        ];
+        var baseline = LicenseBaseline.FromDocumentHashes([HashA]);
+
+        var review = LicenseDocumentReview.Create(components, Policy().Evaluate(components, baseline, out _), Policy(), baseline);
+
+        await Assert.That(review.AllowedComponentCount).IsEqualTo(2);
+        await Assert.That(review.Allowed).Count().IsEqualTo(1);
+        await Assert.That(review.Allowed[0].ComponentIndices).IsEquivalentTo([1, 2]);
+        await Assert.That(review.NotAllowed).Count().IsEqualTo(1);
+        await Assert.That(review.NotAllowed[0].Document.ContentSha256).IsEqualTo(HashB);
+        await Assert.That(review.NotAllowed[0].ComponentIndices).IsEquivalentTo([0, 3]);
+    }
+
+    [Test]
+    public async Task Review_OrdersDocumentsByPackageCount()
+    {
+        ScanComponent[] components = [Component("1.0.0", Document(HashA)), Component("2.0.0", Document(HashB)), Component("3.0.0", Document(HashB))];
+
+        var review = LicenseDocumentReview.Create(components, Policy().Evaluate(components), Policy(), null);
+
+        await Assert.That(review.NotAllowed[0].Document.ContentSha256).IsEqualTo(HashB);
+        await Assert.That(review.NotAllowed[1].Document.ContentSha256).IsEqualTo(HashA);
+    }
+
+    [Test]
+    public async Task Review_WithForbiddenLicenseBesideTheDocument_DoesNotSuggestAllowingIt()
+    {
+        ScanComponent[] components = [Component("1.0.0", Document(HashA), Normalized("GPL-3.0-only"))];
+
+        var review = LicenseDocumentReview.Create(components, Policy().Evaluate(components), Policy(), null);
+
+        await Assert.That(review.NotAllowed).IsEmpty();
+    }
+
+    [Test]
+    public async Task Review_WithOneDocumentUnderDifferentReferencesAndClaims_ListsEach()
+    {
+        ScanComponent[] components =
+        [
+            Component("1.0.0", Document(HashA)),
+            Component("2.0.0", Document(HashA), Declared(Reference)),
+            Component("3.0.0", Document(HashA), Claim("Custom")),
+        ];
+
+        var review = LicenseDocumentReview.Create(components, Policy().Evaluate(components), Policy(), null);
+
+        await Assert.That(review.NotAllowed).Count().IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task Review_WithUnreadDocument_ListsTheComponentApartFromDocumentsToAllow()
+    {
+        ScanComponent[] components = [Component("1.0.0", Document(HashA), Document(string.Empty), Document(string.Empty)), Component("2.0.0", Document(HashA))];
+
+        var review = LicenseDocumentReview.Create(components, Policy().Evaluate(components), Policy(), null);
+
+        await Assert.That(review.UnreadComponents).IsEquivalentTo([0]);
+        await Assert.That(review.NotAllowed).Count().IsEqualTo(1);
+        await Assert.That(review.NotAllowed[0].Document.ContentSha256).IsEqualTo(HashA);
     }
 
     // Composition.
@@ -200,6 +355,42 @@ public sealed class AllowedLicenseDocumentTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TryCreateDocuments_WithHashOnlyOnAComponentItCannotAllow_Fails(bool forbidden)
+    {
+        var blocking = forbidden ? Normalized("GPL-3.0-only") : Claim(string.Empty) with { Kind = LicenseCandidateKind.Fetch, Status = LicenseStatus.Error };
+
+        var created = LicenseBaseline.TryCreateDocuments([Component("1.0.0", Document(HashA), blocking)], Policy(), [HashA], [], out _, out var missing);
+
+        await Assert.That(created).IsFalse();
+        await Assert.That(missing).IsEqualTo(HashA);
+    }
+
+    [Test]
+    public async Task TryCreateDocuments_WithRecordedHashUnderAnotherReference_AddsAnEntry()
+    {
+        var recorded = new AllowedLicenseDocument(HashA, [], []) { Title = "Kept" };
+
+        LicenseBaseline.TryCreateDocuments([Component("1.0.0", Document(HashA), Declared(Reference))], Policy(), [HashA], [recorded], out var documents, out _);
+
+        await Assert.That(documents).Count().IsEqualTo(2);
+        await Assert.That(documents[0].Title).IsEqualTo("Kept");
+        await Assert.That(documents[1].DeclaredLicenseReferences).IsEquivalentTo([Reference]);
+    }
+
+    [Test]
+    public async Task TryCreateDocuments_WithHashOnlyInAnEarlierBaseline_Succeeds()
+    {
+        var earlier = LicenseBaseline.FromEntries([], [new AllowedLicenseDocument(HashA, [], [])]);
+
+        var created = LicenseBaseline.TryCreateDocuments([], Policy(), [HashA], [], out var documents, out _, earlier);
+
+        await Assert.That(created).IsTrue();
+        await Assert.That(documents).IsEmpty();
+    }
+
+    [Test]
     public async Task TryCreateDocuments_WithRecordedHashAbsentFromTheReport_KeepsIt()
     {
         var recorded = new AllowedLicenseDocument(HashB, [], []);
@@ -231,6 +422,43 @@ public sealed class AllowedLicenseDocumentTests
         await Assert.That(Encoding.UTF8.GetString(first)).Contains("https://example.com/?a=1&b=2");
         await Assert.That(baseline.AllowedDocuments[0].Title).IsEqualTo("例示ライセンス");
         await Assert.That(baseline.AllowedDocuments[0].Claims).IsEquivalentTo(["Custom \"quoted\""]);
+    }
+
+    [Test]
+    public async Task TryParse_KeepsEntriesOfOneDocumentWithDifferentReferencesOrClaims()
+    {
+        AllowedLicenseDocument[] documents = [new(HashA, [], []), new(HashA, [Reference], []), new(HashA, [], ["Custom"]), new(HashA, ["a", "b"], []), new(HashA, ["a\u001fb"], []), new(HashA, ["a"], ["b"])];
+
+        LicenseBaseline.TryParse(LicenseBaseline.Serialize([], "1.0.0", "test", documents), out var baseline, out _);
+
+        await Assert.That(baseline.AllowedDocuments.Length).IsEqualTo(documents.Length);
+    }
+
+    [Test]
+    [Arguments(new byte[] { 0xE9 })]
+    [Arguments(new byte[] { (byte)'\\', (byte)'u', (byte)'d', (byte)'8', (byte)'0', (byte)'0' })]
+    public async Task TryParse_WithTextThatIsNotUnicode_Fails(byte[] title)
+    {
+        byte[] json = [.. Encoding.UTF8.GetBytes($"{{ \"schemaVersion\": 1, \"allowedLicenseDocuments\": [{{ \"contentSha256\": \"{HashA}\", \"title\": \""), .. title, .. "\" }] }"u8];
+
+        await Assert.That(LicenseBaseline.TryParse(json, out _, out var error)).IsFalse();
+        await Assert.That(error).IsNotEmpty();
+    }
+
+    // Every document here is complete JSON whose later entry would be lost if reading stopped early.
+    [Test]
+    [Arguments("\"acknowledged\": [\"x\"], \"allowedLicenseDocuments\": [{ \"contentSha256\": \"HASH\" }]")]
+    [Arguments("\"acknowledged\": [null], \"allowedLicenseDocuments\": [{ \"contentSha256\": \"HASH\" }]")]
+    [Arguments("\"acknowledged\": [{ \"name\": { \"a\": 1 } }], \"allowedLicenseDocuments\": [{ \"contentSha256\": \"HASH\" }]")]
+    [Arguments("\"allowedLicenseDocuments\": [{ \"contentSha256\": \"HASH\", \"reason\": [\"x\"] }, { \"contentSha256\": \"HASH\", \"claims\": [\"Custom\"] }]")]
+    [Arguments("\"allowedLicenseDocuments\": [{ \"contentSha256\": \"HASH\", \"title\": 1 }]")]
+    [Arguments("\"allowedLicenseDocuments\": [{ \"contentSha256\": \"HASH\" }] } trailing {")]
+    public async Task TryParse_WithMisplacedValue_FailsInsteadOfDroppingEntries(string properties)
+    {
+        var json = $"{{ \"schemaVersion\": 1, {properties.Replace("HASH", HashA, StringComparison.Ordinal)} }}";
+
+        await Assert.That(LicenseBaseline.TryParse(Encoding.UTF8.GetBytes(json), out _, out var error)).IsFalse();
+        await Assert.That(error).IsNotEmpty();
     }
 
     [Test]

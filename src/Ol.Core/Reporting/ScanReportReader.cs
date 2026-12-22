@@ -926,7 +926,7 @@ public static class ScanReportReader
                 else if (reader.ValueTextEquals("status"u8)) LicenseStatusIdentifiers.TryParse(Encoding.UTF8.GetBytes(ReadString(ref reader)), out status);
                 else if (reader.ValueTextEquals("deprecated"u8)) deprecated = reader.Read() && reader.TokenType == JsonTokenType.True;
                 else if (reader.ValueTextEquals("warnings"u8)) warnings = LicenseCandidateIdentifiers.ParseWarnings(ReadStringArray(ref reader));
-                else if (reader.ValueTextEquals("evidence"u8)) evidence = ReadEvidence(ref reader);
+                else if (reader.ValueTextEquals("evidence"u8)) evidence = ReadEvidence(ref reader, isResolved: normalized.Length != 0);
                 else
                 {
                     reader.Read();
@@ -953,12 +953,13 @@ public static class ScanReportReader
     /// </summary>
     /// <remarks>
     /// Only what a reviewer can act on is restored: the reference a publisher declared, the repository
-    /// license URL GitHub answered with, and the package document an allowance is given to by its hash.
+    /// license URL GitHub answered with, and the package document an allowance is given to by its hash,
+    /// which only a candidate without an SPDX identifier needs.
     /// Everything else in the evidence object describes how
     /// the scan reached its answer, and a command evaluating a finished report cannot act on it. Skipping
     /// the whole object was what left <c>check</c> unable to reproduce the mechanism its own scan printed.
     /// </remarks>
-    private static LicenseEvidence ReadEvidence(ref Utf8JsonReader reader)
+    private static LicenseEvidence ReadEvidence(ref Utf8JsonReader reader, bool isResolved)
     {
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return default;
 
@@ -984,8 +985,8 @@ public static class ScanReportReader
             }
             else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
-            else if (reader.ValueTextEquals("path"u8)) path = ReadString(ref reader);
-            else if (reader.ValueTextEquals("contentSha256"u8)) contentSha256 = ReadString(ref reader);
+            else if (!isResolved && reader.ValueTextEquals("path"u8)) path = ReadString(ref reader);
+            else if (!isResolved && reader.ValueTextEquals("contentSha256"u8)) contentSha256 = ReadString(ref reader);
             else
             {
                 reader.Read();
@@ -1003,7 +1004,7 @@ public static class ScanReportReader
             kind,
             SourceRepository: sourceRepository,
             DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
-            PackageArtifact: kind == LicenseEvidenceKind.PackageArtifact && contentSha256.Length != 0
+            PackageArtifact: kind == LicenseEvidenceKind.PackageArtifact && !isResolved
                 ? new PackageArtifactEvidence(string.Empty, path, contentSha256, string.Empty, string.Empty)
                 : null);
     }

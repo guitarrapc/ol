@@ -134,7 +134,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
 
             await Assert.That(result.Summary.TargetCount).IsEqualTo(1);
             await Assert.That(result.Summary.DocumentCount).IsEqualTo(0);
-            await Assert.That(result.Components[0].CandidateCount).IsEqualTo(1);
+            await Assert.That(result.Components[0].GetCandidate(1).Evidence.PackageArtifact!.ContentSha256).IsEmpty();
         }
         finally
         {
@@ -164,6 +164,57 @@ public sealed class NuGetRestoreArtifactCollectorTests
             await Assert.That(candidate.Evidence.PackageArtifact!.Path).IsEqualTo(fileName);
             await Assert.That(candidate.Evidence.PackageArtifact.ContentSha256).Length().IsEqualTo(64);
             await Assert.That(candidate.Evidence.PackageArtifact.IsUnclassified).IsTrue();
+            await Assert.That(candidate.Warnings).IsEqualTo(LicenseCandidateWarnings.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    [Arguments("license.js", "module.exports = 1", 3)]
+    [Arguments("LICENSE.MIT", "MIT License", 2)]
+    public async Task Collect_ConventionalNameWithoutDocumentExtension_ReadsTheNamedDocumentUnlessItMatched(string fileName, string content, int candidateCount)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var (assetsPath, packageDirectory) = await CreateRestoredPackageAsync(root);
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, fileName), content, Encoding.UTF8);
+            await File.WriteAllTextAsync(Path.Combine(packageDirectory, "a-vendor-license.txt"), "terms", Encoding.UTF8);
+            var (spdx, matcher, components) = CreateCollectionInputs();
+
+            var result = NuGetRestoreArtifactCollector.Collect(assetsPath, components, matcher, spdx);
+
+            await Assert.That(result.Components[0].CandidateCount).IsEqualTo(candidateCount);
+            await Assert.That(result.Components[0].GetCandidate(1).Evidence.PackageArtifact!.Path).IsEqualTo(fileName);
+            if (candidateCount == 3) await Assert.That(result.Components[0].GetCandidate(2).Evidence.PackageArtifact!.IsUnclassified).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    [Arguments("LICENSE")]
+    [Arguments("vendor-license.pdf")]
+    public async Task Collect_DocumentThatCannotBeRead_RecordsItWithoutAHash(string fileName)
+    {
+        var root = CreateTemporaryRoot();
+        try
+        {
+            var (assetsPath, packageDirectory) = await CreateRestoredPackageAsync(root);
+            await File.WriteAllBytesAsync(Path.Combine(packageDirectory, fileName), []);
+            var (spdx, matcher, components) = CreateCollectionInputs();
+
+            var result = NuGetRestoreArtifactCollector.Collect(assetsPath, components, matcher, spdx);
+
+            var evidence = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1).Evidence.PackageArtifact!;
+            await Assert.That(result.Summary).IsEqualTo(new NuGetArtifactCollectionSummary(1, 0, 0));
+            await Assert.That(evidence.Path).IsEqualTo(fileName);
+            await Assert.That(evidence.ContentSha256).IsEmpty();
         }
         finally
         {

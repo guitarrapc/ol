@@ -134,8 +134,8 @@ public sealed class LicenseBaseline
 
     /// <summary>
     /// Computes the fingerprint that makes an acknowledgement expire by itself. It covers the status and
-    /// every raw claim and declared reference, so a version bump, a corrected registry record, or a changed license file drops
-    /// the entry and the component fails again until it is reviewed anew.
+    /// every raw claim and declared reference, so a version bump or a corrected registry record drops the entry
+    /// and the component fails again until it is reviewed anew. The content of a collected document is not covered.
     /// </summary>
     public static string ComputeFingerprint(in ScanComponent component)
     {
@@ -249,7 +249,8 @@ public sealed class LicenseBaseline
             if (!kept.documentsByHash.ContainsKey(hashes[i]) && (earlier is null || !earlier.documentsByHash.ContainsKey(hashes[i]))) remaining.Add(hashes[i]);
         }
 
-        var found = new List<(AllowedLicenseDocument Document, int ComponentIndex)>();
+        var found = new Dictionary<string, List<(AllowedLicenseDocument Document, int ComponentIndex)>>(StringComparer.Ordinal);
+        var foundCount = 0;
         for (var i = 0; requested.Count != 0 && i < components.Length; i++)
         {
             ref readonly var component = ref components[i];
@@ -257,25 +258,27 @@ public sealed class LicenseBaseline
             {
                 if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(j)) is not { } evidence
                     || !requested.Contains(evidence.ContentSha256)
-                    || !policy.CanAcknowledge(component)) continue;
+                    || !policy.CanAllowByDocument(component)) continue;
 
                 remaining.Remove(evidence.ContentSha256);
                 if (kept.TryGetAllowance(component, evidence, out _) || (earlier is not null && earlier.TryGetAllowance(component, evidence, out _))) continue;
 
+                if (!found.TryGetValue(evidence.ContentSha256, out var entries)) found.Add(evidence.ContentSha256, entries = []);
                 var index = 0;
-                while (index < found.Count && !(string.Equals(found[index].Document.ContentSha256, evidence.ContentSha256, StringComparison.Ordinal) && found[index].Document.Matches(component))) index++;
-                if (index == found.Count)
+                while (index < entries.Count && !entries[index].Document.Matches(component)) index++;
+                if (index == entries.Count)
                 {
-                    found.Add((AllowedLicenseDocument.Describe(component, evidence), i));
+                    entries.Add((AllowedLicenseDocument.Describe(component, evidence), i));
+                    foundCount++;
                     continue;
                 }
 
                 // The smallest package is named, so the entry does not depend on the order of the report.
-                var current = found[index];
+                var current = entries[index];
                 var order = Utf8Slice.CompareOrdinal(AllowedLicenseDocument.GetIdentity(component), AllowedLicenseDocument.GetIdentity(components[current.ComponentIndex]));
                 if (order < 0 || (order == 0 && string.CompareOrdinal(evidence.Path, current.Document.Path) < 0))
                 {
-                    found[index] = (AllowedLicenseDocument.Describe(component, evidence), i);
+                    entries[index] = (AllowedLicenseDocument.Describe(component, evidence), i);
                 }
             }
         }
@@ -288,9 +291,14 @@ public sealed class LicenseBaseline
             return false;
         }
 
-        documents = new AllowedLicenseDocument[kept.documents.Length + found.Count];
+        documents = new AllowedLicenseDocument[kept.documents.Length + foundCount];
         kept.documents.CopyTo(documents, 0);
-        for (var i = 0; i < found.Count; i++) documents[kept.documents.Length + i] = found[i].Document;
+        var next = kept.documents.Length;
+        foreach (var entries in found.Values)
+        {
+            foreach (var (document, _) in entries) documents[next++] = document;
+        }
+
         Array.Sort(documents, AllowedLicenseDocument.CompareIdentity);
         missingHash = string.Empty;
         return true;
@@ -449,7 +457,7 @@ public sealed class LicenseBaseline
         writer.WriteEndArray();
     }
 
-    /// <summary>Encodes text without escaping non-ASCII, so rewriting the file leaves what a reviewer wrote as it was.</summary>
+    /// <summary>Encodes text so most of what a reviewer wrote in another script stays readable. What the encoder still escapes reads back as the same text.</summary>
     private static JsonEncodedText Readable(string value)
         => JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
 
@@ -497,6 +505,8 @@ public sealed class LicenseBaseline
                 }
             }
 
+            // Reading once more rejects content after the object instead of ignoring it.
+            reader.Read();
             if (schemaVersion < 0)
             {
                 error = "The baseline is missing schemaVersion.";
@@ -513,8 +523,9 @@ public sealed class LicenseBaseline
             error = string.Empty;
             return true;
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
+            // Reading text that is not valid Unicode throws the second one.
             error = $"The baseline is not valid JSON: {exception.Message}";
             return false;
         }
@@ -528,21 +539,34 @@ public sealed class LicenseBaseline
             return false;
         }
 
-        while (reader.Read() && reader.TokenType == JsonTokenType.StartObject)
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
+            if (reader.TokenType != JsonTokenType.StartObject)
+            {
+                error = "A baseline acknowledged entry must be an object.";
+                return false;
+            }
+
+            var isText = true;
             string ecosystem = string.Empty, name = string.Empty, version = string.Empty, purl = string.Empty, fingerprint = string.Empty;
             while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
             {
-                if (reader.ValueTextEquals("ecosystem"u8)) ecosystem = ReadString(ref reader);
-                else if (reader.ValueTextEquals("name"u8)) name = ReadString(ref reader);
-                else if (reader.ValueTextEquals("version"u8)) version = ReadString(ref reader);
-                else if (reader.ValueTextEquals("purl"u8)) purl = ReadString(ref reader);
-                else if (reader.ValueTextEquals("fingerprint"u8)) fingerprint = ReadString(ref reader);
+                if (reader.ValueTextEquals("ecosystem"u8)) isText &= TryReadString(ref reader, out ecosystem);
+                else if (reader.ValueTextEquals("name"u8)) isText &= TryReadString(ref reader, out name);
+                else if (reader.ValueTextEquals("version"u8)) isText &= TryReadString(ref reader, out version);
+                else if (reader.ValueTextEquals("purl"u8)) isText &= TryReadString(ref reader, out purl);
+                else if (reader.ValueTextEquals("fingerprint"u8)) isText &= TryReadString(ref reader, out fingerprint);
                 else
                 {
                     reader.Read();
                     reader.Skip();
                 }
+            }
+
+            if (!isText)
+            {
+                error = "A baseline acknowledged entry must hold its identity and fingerprint as strings.";
+                return false;
             }
 
             if (fingerprint.Length == 0 || (purl.Length == 0 && name.Length == 0))
@@ -574,15 +598,16 @@ public sealed class LicenseBaseline
                 return false;
             }
 
+            var isText = true;
             string title = string.Empty, reason = string.Empty, hash = string.Empty, example = string.Empty, path = string.Empty;
             string[] references = [], claims = [];
             while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
             {
-                if (reader.ValueTextEquals("title"u8)) title = ReadString(ref reader);
-                else if (reader.ValueTextEquals("reason"u8)) reason = ReadString(ref reader);
-                else if (reader.ValueTextEquals("contentSha256"u8)) hash = ReadString(ref reader);
-                else if (reader.ValueTextEquals("example"u8)) example = ReadString(ref reader);
-                else if (reader.ValueTextEquals("path"u8)) path = ReadString(ref reader);
+                if (reader.ValueTextEquals("title"u8)) isText &= TryReadString(ref reader, out title);
+                else if (reader.ValueTextEquals("reason"u8)) isText &= TryReadString(ref reader, out reason);
+                else if (reader.ValueTextEquals("contentSha256"u8)) isText &= TryReadString(ref reader, out hash);
+                else if (reader.ValueTextEquals("example"u8)) isText &= TryReadString(ref reader, out example);
+                else if (reader.ValueTextEquals("path"u8)) isText &= TryReadString(ref reader, out path);
                 else if (reader.ValueTextEquals("declaredLicenseReferences"u8))
                 {
                     if (!TryReadStrings(ref reader, out references))
@@ -604,6 +629,12 @@ public sealed class LicenseBaseline
                     reader.Read();
                     reader.Skip();
                 }
+            }
+
+            if (!isText)
+            {
+                error = "A baseline allowedLicenseDocuments entry must hold title, reason, contentSha256, example and path as strings.";
+                return false;
             }
 
             if (!AllowedLicenseDocument.TryNormalizeHash(hash, out hash))
@@ -637,8 +668,20 @@ public sealed class LicenseBaseline
         return true;
     }
 
-    private static string ReadString(ref Utf8JsonReader reader)
-        => reader.Read() && reader.TokenType == JsonTokenType.String ? reader.GetString() ?? string.Empty : string.Empty;
+    /// <summary>Reads a string, or null as an empty one. Any other value is passed over whole, so the reader stays on the entry.</summary>
+    private static bool TryReadString(ref Utf8JsonReader reader, out string value)
+    {
+        value = string.Empty;
+        reader.Read();
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            value = reader.GetString()!;
+            return true;
+        }
+
+        reader.Skip();
+        return reader.TokenType == JsonTokenType.Null;
+    }
 
     private static LicenseBaselineEntry CreateEntry(in ScanComponent component, string fingerprint)
     {

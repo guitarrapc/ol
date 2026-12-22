@@ -36,7 +36,7 @@ public sealed record AllowedLicenseDocument(
     /// <summary>Gets one package that carries the document, so a reviewer can open it.</summary>
     public string Example { get; init; } = string.Empty;
 
-    /// <summary>Gets where the document is inside <see cref="Example"/>.</summary>
+    /// <summary>Gets the path of the document in <see cref="Example"/>, or in the repository its declared reference names.</summary>
     public string Path { get; init; } = string.Empty;
 
     /// <summary>Normalizes a SHA-256 written as hexadecimal, or rejects anything else.</summary>
@@ -119,8 +119,14 @@ public sealed record AllowedLicenseDocument(
         => component.Purl.IsEmpty ? component.SourceId : component.Purl;
 
     /// <summary>Gets the key that merges entries of several files. Built per recorded entry, never per component.</summary>
+    /// <remarks>Lengths separate the values, because a value may contain any separator character.</remarks>
     internal string GetKey()
-        => string.Concat(ContentSha256, "\u001e", string.Join('\u001f', DeclaredLicenseReferences), string.Concat("\u001e", string.Join('\u001f', Claims)));
+    {
+        var key = new StringBuilder(ContentSha256).Append(DeclaredLicenseReferences.Length);
+        foreach (var reference in DeclaredLicenseReferences) key.Append(':').Append(reference.Length).Append(':').Append(reference);
+        foreach (var claim in Claims) key.Append(':').Append(claim.Length).Append(':').Append(claim);
+        return key.ToString();
+    }
 
     /// <summary>Gets the document a candidate carries when no SPDX identifier was found for it.</summary>
     internal static PackageArtifactEvidence? GetUnresolvedDocument(in LicenseCandidate candidate)
@@ -189,7 +195,7 @@ public sealed record AllowedLicenseDocument(
         return formatted.SequenceEqual(recorded);
     }
 
-    /// <summary>Gets a reference as recorded. Inline text would copy a whole license, and its document is hashed instead.</summary>
+    /// <summary>Gets a reference as recorded. Inline text is collected without its value, so only that it was declared is recorded.</summary>
     private static ReadOnlySpan<byte> ReferenceUtf8(DeclaredLicenseReference reference)
         => reference.Kind == DeclaredLicenseReferenceKind.InlineText ? "inline-text"u8 : reference.Value.Span;
 

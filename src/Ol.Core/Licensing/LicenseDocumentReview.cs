@@ -8,8 +8,9 @@ public sealed record LicenseDocumentUse(AllowedLicenseDocument Document, int[] C
 /// <summary>Groups the license documents a policy result depends on, so a reviewer decides per document rather than per package.</summary>
 /// <param name="Allowed">The documents that allowed a component.</param>
 /// <param name="NotAllowed">The documents of violating components that no allowance covers.</param>
+/// <param name="UnreadComponents">The violating components with a document that could not be read, so no allowance can accept them.</param>
 /// <param name="AllowedComponentCount">The number of components allowed by their documents.</param>
-public sealed record LicenseDocumentReview(LicenseDocumentUse[] Allowed, LicenseDocumentUse[] NotAllowed, int AllowedComponentCount)
+public sealed record LicenseDocumentReview(LicenseDocumentUse[] Allowed, LicenseDocumentUse[] NotAllowed, int[] UnreadComponents, int AllowedComponentCount)
 {
     /// <summary>Projects the documents behind one completed evaluation.</summary>
     public static LicenseDocumentReview Create(
@@ -19,8 +20,8 @@ public sealed record LicenseDocumentReview(LicenseDocumentUse[] Allowed, License
         LicenseBaseline? baseline)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        var allowed = new List<Group>();
-        var notAllowed = new List<Group>();
+        var allowed = new Dictionary<string, List<Group>>(StringComparer.Ordinal);
+        var notAllowed = new Dictionary<string, List<Group>>(StringComparer.Ordinal);
         var allowedComponentCount = 0;
         if (baseline is { HasAllowances: true })
         {
@@ -32,30 +33,43 @@ public sealed record LicenseDocumentReview(LicenseDocumentUse[] Allowed, License
             }
         }
 
+        var unread = new List<int>();
         for (var i = 0; i < violations.Length; i++)
         {
             var index = violations[i].ComponentIndex;
-            // A document cannot excuse a component a baseline cannot acknowledge, so naming it would suggest an action that does nothing.
-            if (policy.CanAcknowledge(components[index])) Collect(components[index], index, baseline, collectAllowed: false, notAllowed);
+            // Naming the document of a component it cannot allow would suggest an action that does nothing.
+            if (!policy.CanAllowByDocument(components[index])) continue;
+            Collect(components[index], index, baseline, collectAllowed: false, notAllowed);
+            if (HasUnreadDocument(components[index])) unread.Add(index);
         }
 
-        return new LicenseDocumentReview(Order(allowed), Order(notAllowed), allowedComponentCount);
+        return new LicenseDocumentReview(Order(allowed), Order(notAllowed), [.. unread], allowedComponentCount);
+    }
+
+    private static bool HasUnreadDocument(in ScanComponent component)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(i)) is { ContentSha256.Length: 0 }) return true;
+        }
+
+        return false;
     }
 
     private readonly record struct Group(AllowedLicenseDocument Document, List<int> Components);
 
-    private static void Collect(in ScanComponent component, int componentIndex, LicenseBaseline? baseline, bool collectAllowed, List<Group> groups)
+    private static void Collect(in ScanComponent component, int componentIndex, LicenseBaseline? baseline, bool collectAllowed, Dictionary<string, List<Group>> groupsByHash)
     {
         for (var i = 0; i < component.CandidateCount; i++)
         {
-            if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(i)) is not { } evidence) continue;
+            if (AllowedLicenseDocument.GetUnresolvedDocument(component.GetCandidate(i)) is not { ContentSha256.Length: not 0 } evidence) continue;
 
             AllowedLicenseDocument? recorded = null;
             if ((baseline is not null && baseline.TryGetAllowance(component, evidence, out recorded)) != collectAllowed) continue;
 
-            // Documents are few even when packages are many, so they are found by comparison and described once each.
+            if (!groupsByHash.TryGetValue(evidence.ContentSha256, out var groups)) groupsByHash.Add(evidence.ContentSha256, groups = []);
             var index = 0;
-            while (index < groups.Count && !IsSame(groups[index].Document, component, evidence, recorded)) index++;
+            while (index < groups.Count && !IsSame(groups[index].Document, component, recorded)) index++;
             if (index == groups.Count) groups.Add(new Group(recorded ?? AllowedLicenseDocument.Describe(component, evidence), []));
 
             // One document can be recorded once per input that resolved the package.
@@ -64,15 +78,17 @@ public sealed record LicenseDocumentReview(LicenseDocumentUse[] Allowed, License
         }
     }
 
-    private static bool IsSame(AllowedLicenseDocument document, in ScanComponent component, PackageArtifactEvidence evidence, AllowedLicenseDocument? recorded)
+    private static bool IsSame(AllowedLicenseDocument document, in ScanComponent component, AllowedLicenseDocument? recorded)
         => recorded is not null
             ? ReferenceEquals(document, recorded)
-            : string.Equals(document.ContentSha256, evidence.ContentSha256, StringComparison.Ordinal) && document.Matches(component);
+            : document.Matches(component);
 
-    private static LicenseDocumentUse[] Order(List<Group> groups)
+    private static LicenseDocumentUse[] Order(Dictionary<string, List<Group>> groupsByHash)
     {
-        if (groups.Count == 0) return [];
+        if (groupsByHash.Count == 0) return [];
 
+        var groups = new List<Group>(groupsByHash.Count);
+        foreach (var sameHash in groupsByHash.Values) groups.AddRange(sameHash);
         groups.Sort(static (left, right) =>
         {
             var byCount = right.Components.Count.CompareTo(left.Components.Count);

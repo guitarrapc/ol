@@ -1,5 +1,6 @@
 ﻿using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using System.Text.Json;
 using Ol.Core.Spdx;
 
@@ -8,6 +9,8 @@ namespace Ol.Core.PackageManagers;
 /// <summary>Collects root license documents from npm's installed package paths.</summary>
 public static class NpmRestoreArtifactCollector
 {
+    private static ReadOnlySpan<byte> LicenseFilePrefix => "SEE LICENSE IN "u8;
+
     /// <summary>Uses each npm component source id as a path relative to the package-lock directory.</summary>
     public static PackageArtifactCollection Collect(
         string packageLockPath,
@@ -20,22 +23,127 @@ public static class NpmRestoreArtifactCollector
         ArgumentNullException.ThrowIfNull(matcher);
         ArgumentNullException.ThrowIfNull(spdxLicenseIndex);
         var root = Path.GetDirectoryName(Path.GetFullPath(packageLockPath));
-        if (root is null) return new PackageArtifactCollection(components, default);
+        if (root is null || components.Length == 0 || !CacheFile.TryRentContent(packageLockPath, out var source, out var length))
+        {
+            return new PackageArtifactCollection(components, default);
+        }
 
+        var installed = ArrayPool<bool>.Shared.Rent(components.Length);
+        try
+        {
+            installed.AsSpan(0, components.Length).Clear();
+            MarkInstalled(source.AsSpan(0, length), components, installed);
+            return CollectInstalled(root, components, installed, matcher, spdxLicenseIndex);
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(installed);
+            CacheFile.Return(source);
+        }
+    }
+
+    /// <summary>Marks the components this lock file installs.</summary>
+    /// <remarks>
+    /// The components of every input arrive together, and two projects can install different versions at one path.
+    /// The path alone would give a version the document of another.
+    /// </remarks>
+    private static void MarkInstalled(ReadOnlySpan<byte> source, ScanComponent[] components, bool[] installed)
+    {
+        var table = PackageArtifactComponentIndex.Rent(components, "npm", out var tableLength);
+        try
+        {
+            if (source.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) source = source[3..];
+            var reader = new Utf8JsonReader(source);
+            reader.Read();
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isPackages = reader.ValueTextEquals("packages"u8);
+                reader.Read();
+                if (!isPackages || reader.TokenType != JsonTokenType.StartObject)
+                {
+                    reader.Skip();
+                    continue;
+                }
+
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    var path = reader.ValueIsEscaped ? Encoding.UTF8.GetBytes(reader.GetString()!) : reader.ValueSpan;
+                    reader.Read();
+                    PackageArtifactComponentIndex.Mark(components, table.AsSpan(0, tableLength), path, ReadVersion(ref reader), installed);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(table);
+        }
+    }
+
+    private static ReadOnlySpan<byte> ReadVersion(ref Utf8JsonReader reader)
+    {
+        ReadOnlySpan<byte> version = default;
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            reader.Skip();
+            return version;
+        }
+
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var isVersion = reader.ValueTextEquals("version"u8);
+            reader.Read();
+            if (isVersion && reader.TokenType == JsonTokenType.String)
+            {
+                version = reader.ValueIsEscaped ? Encoding.UTF8.GetBytes(reader.GetString()!) : reader.ValueSpan;
+            }
+
+            reader.Skip();
+        }
+
+        return version;
+    }
+
+    private static PackageArtifactCollection CollectInstalled(
+        string root,
+        ScanComponent[] components,
+        bool[] installed,
+        SpdxLicenseTextMatcher matcher,
+        SpdxLicenseIndex spdxLicenseIndex)
+    {
         var summary = default(PackageArtifactCollectionSummary);
         for (var index = 0; index < components.Length; index++)
         {
+            if (!installed[index]) continue;
             ref readonly var component = ref components[index];
             if (!string.Equals(component.Ecosystem, "npm", StringComparison.OrdinalIgnoreCase)
                 || !IsInstalledPackagePath(component.SourceId.Span)) continue;
             var directory = PackageArtifactDocumentCollector.TryResolveContainedDirectory(root, component.SourceId.ToString());
             if (directory is null) continue;
-            summary = PackageArtifactDocumentCollector.Add(
-                summary,
-                PackageArtifactDocumentCollector.CollectConventional(directory, components, index, matcher, spdxLicenseIndex));
+            var candidateCount = component.CandidateCount;
+            var collected = PackageArtifactDocumentCollector.CollectDeclared(directory, GetDeclaredFile(component), null, components, index, matcher, spdxLicenseIndex);
+            var declaredPath = components[index].CandidateCount == candidateCount
+                ? null
+                : components[index].GetCandidate(candidateCount).Evidence.PackageArtifact?.Path;
+
+            // The declared file does not replace a conventional one, because a license found beside it must not go unseen.
+            var conventional = PackageArtifactDocumentCollector.CollectConventional(directory, components, index, matcher, spdxLicenseIndex, declaredPath);
+            collected = PackageArtifactDocumentCollector.Add(collected with { TargetCount = 0 }, conventional);
+            summary = PackageArtifactDocumentCollector.Add(summary, collected);
         }
 
         return new PackageArtifactCollection(components, summary);
+    }
+
+    /// <summary>Gets the file npm's <c>SEE LICENSE IN</c> form names, or an empty value.</summary>
+    private static ReadOnlySpan<byte> GetDeclaredFile(in ScanComponent component)
+    {
+        for (var index = 0; index < component.CandidateCount; index++)
+        {
+            var raw = component.GetCandidate(index).Raw.Span;
+            if (raw.StartsWith(LicenseFilePrefix)) return raw[LicenseFilePrefix.Length..].Trim((byte)' ');
+        }
+
+        return default;
     }
 
     private static bool IsInstalledPackagePath(ReadOnlySpan<byte> path)
@@ -279,6 +387,7 @@ internal static class JsonRecordedRootCollector
                                 var targetAdded = false;
                                 for (var index = 0; index < licenseFileCount; index++)
                                 {
+                                    var candidateCount = components[componentIndex].CandidateCount;
                                     var collected = PackageArtifactDocumentCollector.CollectDeclared(
                                         directory,
                                         licenseFiles[index].Span,
@@ -297,6 +406,11 @@ internal static class JsonRecordedRootCollector
                                             componentIndex,
                                             matcher,
                                             spdxLicenseIndex);
+                                    }
+
+                                    if (components[componentIndex].CandidateCount == candidateCount)
+                                    {
+                                        PackageArtifactDocumentCollector.AddMissing(directory, licenseFiles[index].Span, components, componentIndex, matcher.CorpusVersion);
                                     }
 
                                     if (targetAdded) collected = collected with { TargetCount = 0 };

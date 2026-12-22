@@ -268,7 +268,32 @@ public sealed class DeclaredGitHubFileArtifactCollectorTests
 
         await Assert.That(result.Summary.DocumentCount).IsEqualTo(0);
         await Assert.That(result.Summary.FetchErrorCount).IsEqualTo(1);
-        await Assert.That(result.Components[0].CandidateCount).IsEqualTo(1);
+        await AssertUnreadDocumentAsync(result.Components[0]);
+    }
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task Enrich_FetchFailure_RecordsTheDocumentAsUnread(int count)
+    {
+        var handler = new GitHubContentsHandler("", HttpStatusCode.InternalServerError);
+        var (components, matcher, spdx) = CreateInputs("https://github.com/example/project/blob/v1/LICENSE", count);
+        var collector = new DeclaredGitHubFileArtifactCollector(matcher, spdx, retryCount: 0, new HttpClient(handler), GitHubAuthentication.Create(), new Uri("https://api.github.test/"));
+
+        var result = await collector.EnrichAsync(components, concurrency: 1);
+
+        foreach (var component in result.Components) await AssertUnreadDocumentAsync(component);
+    }
+
+    private static async Task AssertUnreadDocumentAsync(ScanComponent component)
+    {
+        var candidate = component.GetCandidate(component.CandidateCount - 1);
+        await Assert.That(component.CandidateCount).IsEqualTo(2);
+        await Assert.That(component.Status).IsEqualTo(LicenseStatus.Unknown);
+        await Assert.That(candidate.Kind).IsEqualTo(LicenseCandidateKind.Fetch);
+        await Assert.That(candidate.Warnings).IsEqualTo(LicenseCandidateWarnings.SourceRepositoryFetchFailed);
+        await Assert.That(candidate.Evidence.PackageArtifact!.Path).IsEqualTo("LICENSE");
+        await Assert.That(candidate.Evidence.PackageArtifact.ContentSha256).IsEmpty();
     }
 
     [Test]

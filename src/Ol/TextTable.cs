@@ -19,6 +19,9 @@ internal static class TextTable
 
     private const byte Highest = 0x7E;
 
+    private static readonly SearchValues<char> ControlCharacters = SearchValues.Create(
+        [.. Enumerable.Range(0, 0xA0).Select(static value => (char)value).Where(char.IsControl)]);
+
     private static bool IsPlain(ReadOnlySpan<byte> value)
         => value.IndexOfAnyExceptInRange(Lowest, Highest) < 0;
 
@@ -162,8 +165,8 @@ internal static class TextTable
 
     /// <summary>
     /// Byte length is wrong in both directions: a CJK character costs three bytes and occupies two
-    /// columns, an accented Latin one costs two and occupies one. Control characters count as one
-    /// because <see cref="Sanitize"/> replaces each with a space.
+    /// columns, an accented Latin one costs two and occupies one. A control character counts as many
+    /// columns as it has bytes because <see cref="Sanitize"/> replaces each byte with a space.
     /// </summary>
     private static int DisplayWidth(ReadOnlySpan<byte> value)
     {
@@ -212,6 +215,8 @@ internal static class TextTable
 
     private static int RuneWidth(Rune rune)
     {
+        if (rune.Value is >= 0x80 and <= 0x9F) return 2;
+
         // A mark renders into the preceding character's cell and a format character renders nothing,
         // so neither advances the cursor.
         if (rune.Value >= 0x0300 && Rune.GetUnicodeCategory(rune)
@@ -245,15 +250,21 @@ internal static class TextTable
                 || (value >= 0x1FA70 && value <= 0x1FAFF)
                 || (value >= 0x20000 && value <= 0x3FFFD));
 
+    /// <summary>Replaces every control character, because package text could otherwise move the cursor or recolor the terminal.</summary>
     private static void Sanitize(Span<byte> value)
     {
-        var offset = 0;
-        while (offset < value.Length)
+        for (var i = 0; i < value.Length; i++)
         {
-            var index = value[offset..].IndexOfAny((byte)'\r', (byte)'\n', (byte)'\t');
-            if (index < 0) return;
-            offset += index;
-            value[offset++] = (byte)' ';
+            if (value[i] is < Lowest or 0x7F)
+            {
+                value[i] = (byte)' ';
+            }
+            else if (value[i] == 0xC2 && i + 1 < value.Length && value[i + 1] is >= 0x80 and <= 0x9F)
+            {
+                // U+0080 to U+009F are control characters too, and UTF-8 writes each as these two bytes.
+                value[i++] = (byte)' ';
+                value[i] = (byte)' ';
+            }
         }
     }
 
@@ -262,7 +273,7 @@ internal static class TextTable
         var remaining = value.AsSpan();
         while (true)
         {
-            var index = remaining.IndexOfAny('\r', '\n', '\t');
+            var index = remaining.IndexOfAny(ControlCharacters);
             if (index < 0)
             {
                 Write(writer, remaining);

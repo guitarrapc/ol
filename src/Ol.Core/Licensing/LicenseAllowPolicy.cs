@@ -219,11 +219,50 @@ public sealed class LicenseAllowPolicy
 
     /// <summary>Determines whether every unresolved license document a component carries is allowed.</summary>
     /// <remarks>
-    /// The component must be one a baseline may acknowledge, so an allowed document never excuses a forbidden
-    /// license beside it, and a component without any such document has nothing to be allowed by.
+    /// An allowed document never excuses a forbidden license beside it, and a component without any such
+    /// document has nothing to be allowed by.
     /// </remarks>
     public bool IsAllowedByDocument(in ScanComponent component, LicenseBaseline baseline)
-        => baseline.HasAllowances && baseline.AllowsEveryDocument(component) && CanAcknowledge(component);
+        => baseline.HasAllowances && baseline.AllowsEveryDocument(component) && CanAllowByDocument(component);
+
+    /// <summary>Determines whether allowing its documents could allow a component.</summary>
+    /// <remarks>
+    /// This asks more than <see cref="CanAcknowledge"/>. An acknowledgement expires with the evidence of one
+    /// version, while a document allowance keeps applying to later ones, so evidence that failed to be collected
+    /// or a listing that names a forbidden license must not pass with it.
+    /// </remarks>
+    internal bool CanAllowByDocument(in ScanComponent component)
+        => CanAcknowledge(component) && !HasEvidenceNoDocumentSettles(component);
+
+    private bool HasEvidenceNoDocumentSettles(in ScanComponent component)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var candidate = component.GetCandidate(i);
+            if (candidate.Status == LicenseStatus.Error) return true;
+            if (candidate.Kind == LicenseCandidateKind.LicenseSet && !candidate.Normalized.IsEmpty && !IsAllowedSet(candidate.Normalized.Span)) return true;
+
+            // A listing with a member that resolves to nothing keeps an ordinary kind, but its other members can still be forbidden.
+            // Only the source whose values Ol joins is read this way, because a publisher's own semicolon separates no list.
+            if (candidate.Source == LicenseCandidateSource.DepsDev && candidate.Kind != LicenseCandidateKind.LicenseSet && NamesForbiddenMember(candidate.Raw.Span)) return true;
+        }
+
+        return false;
+    }
+
+    private bool NamesForbiddenMember(ReadOnlySpan<byte> value)
+    {
+        if (value.IndexOf((byte)';') < 0) return false;
+
+        while (true)
+        {
+            var separator = value.IndexOf((byte)';');
+            var member = separator < 0 ? value : value[..separator];
+            if (SpdxExpression.TryEvaluatePolicy(member, spdxLicenseIndex, allowedLicenses, out var allowed) && !allowed) return true;
+            if (separator < 0) return false;
+            value = value[(separator + 1)..];
+        }
+    }
 
     /// <summary>Evaluates every non-root completed component and returns all violations in component order.</summary>
     public LicensePolicyViolation[] Evaluate(ReadOnlySpan<ScanComponent> components)
@@ -231,7 +270,8 @@ public sealed class LicenseAllowPolicy
 
     /// <summary>
     /// Evaluates every non-root completed component, removing violations for unresolved components the baseline
-    /// acknowledges. Acknowledgement removes a violation only; component status and evidence are unchanged.
+    /// acknowledges or allows by document. Component status and evidence are unchanged, and only
+    /// acknowledgements are counted in <paramref name="acknowledgedCount"/>.
     /// </summary>
     public LicensePolicyViolation[] Evaluate(ReadOnlySpan<ScanComponent> components, LicenseBaseline? baseline, out int acknowledgedCount)
         => Evaluate(components, default, baseline, out acknowledgedCount, out _, out _, out _);
@@ -365,7 +405,7 @@ public sealed class LicenseAllowPolicy
                 if (baseline is not null && CanAcknowledge(component))
                 {
                     // A document allowance outlives a version, so it is asked first and what it covers needs no acknowledgement.
-                    if (baseline.AllowsEveryDocument(component)) continue;
+                    if (baseline.AllowsEveryDocument(component) && !HasEvidenceNoDocumentSettles(component)) continue;
                     if (baseline.IsAcknowledged(component))
                     {
                         acknowledgedCount++;

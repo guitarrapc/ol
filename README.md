@@ -573,7 +573,7 @@ SHA-256                                                           Packages  Refe
 f1db688d8481c91a452fabcea5060a23da9ea5088329b58c478a040e2e426297  74        http://go.microsoft.com/fwlink/?LinkId=329770  -       pkg:nuget/Microsoft.CSharp@4.0.1  dotnet_library_license.txt
 ```
 
-Open the document in the example package and review it. Then allow its hash:
+Review the license document before you allow it. It is the `Document` file in the `Example` package (`~/.nuget/packages/microsoft.csharp/4.0.1/dotnet_library_license.txt`). If the package does not contain the license, open the `Reference` URL. If the license is acceptable, allow the SHA-256 shown:
 
 ```bash
 ol check --report ol-report.json --allow-licenses MIT,Apache-2.0 \

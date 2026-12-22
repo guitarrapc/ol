@@ -48,6 +48,36 @@ public sealed class TextTableTests
         await Assert.That(TextTable.Width("é"u8)).IsEqualTo(1);
     }
 
+    // An escape sequence in a package name would otherwise reach the terminal.
+    [Test]
+    [Arguments("a\u001b[31mb", "a [31mb  |")]
+    [Arguments("a\u007fb", "a b     |")]
+    [Arguments("a\u009bb", "a  b    |")]
+    [Arguments("a\r\n\tb", "a   b   |")]
+    [Arguments("\u00a9b", "\u00a9b      |")]
+    public async Task WriteCell_WithControlCharacter_WritesSpacesAndKeepsTheColumn(string value, string expected)
+    {
+        var text = new ArrayBufferWriter<byte>();
+        TextTable.WriteCell(text, value, 6);
+        text.Write("|"u8);
+        var utf8 = new ArrayBufferWriter<byte>();
+        TextTable.WriteCell(utf8, Encoding.UTF8.GetBytes(value), 6);
+        utf8.Write("|"u8);
+
+        await Assert.That(Encoding.UTF8.GetString(text.WrittenSpan)).IsEqualTo(expected);
+        await Assert.That(Encoding.UTF8.GetString(utf8.WrittenSpan)).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task WriteLine_WithControlCharacters_WritesSpaces()
+    {
+        var writer = new ArrayBufferWriter<byte>();
+
+        TextTable.WriteLine(writer, "a\u001bb\u009bc\td");
+
+        await Assert.That(Encoding.UTF8.GetString(writer.WrittenSpan)).IsEqualTo("a b c d" + Environment.NewLine);
+    }
+
     /// <summary>Malformed input must terminate the decode loop rather than hang the command.</summary>
     [Test]
     [Arguments(new byte[] { 0x80 }, 1)]

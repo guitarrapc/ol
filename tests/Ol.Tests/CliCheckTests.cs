@@ -488,12 +488,13 @@ public sealed class CliCheckTests
             var component = document["components"]!.AsArray()[0]!.AsObject();
             component["name"] = "<details>&example";
             component["ecosystem"] = "npm</td>&";
+            component["version"] = "1`2![x](y)\u001b\u009b[31m";
             await File.WriteAllTextAsync(reportPath, document.ToJsonString());
 
             var result = await RunOlAsync(root, "check", "--report", reportPath, "--allow-licenses", "MIT", "--format", "markdown");
 
             await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Stderr);
-            await Assert.That(result.Stdout).Contains("| &lt;details&gt;&amp;example | 1.0.0 | npm&lt;/td&gt;&amp; | MIT | matched |");
+            await Assert.That(result.Stdout).Contains("| &lt;details&gt;&amp;example | 1&#96;2![x]&#40;y)  [31m | npm&lt;/td&gt;&amp; | MIT | matched |");
             await Assert.That(result.Stdout).DoesNotContain("| <details>&example |");
             await Assert.That(result.Stdout).DoesNotContain("npm</td>&");
         }
@@ -2166,7 +2167,8 @@ public sealed class CliCheckTests
 
         await Assert.That(allowed.ExitCode).IsEqualTo(0).Because(allowed.Stderr);
         await Assert.That(allowed.Stdout).Contains("Allowed by license document: 2 components.");
-        await Assert.That(allowed.Stdout).Contains("(untitled)");
+        await Assert.That(allowed.Stdout).Contains("example_license.txt (aaaaaaaa...)");
+        await Assert.That(allowed.Stdout).Contains("example_license.txt (bbbbbbbb...)");
         await Assert.That(next.ExitCode).IsEqualTo(2);
     }
 
@@ -2209,7 +2211,7 @@ public sealed class CliCheckTests
         await Assert.That(await File.ReadAllTextAsync(files.Baseline)).Contains("\"title\": \"例示ライセンス\"");
         await Assert.That(update.Stdout).Contains("| Allowed by license document | 1 |");
         await Assert.That(update.Stdout).Contains("## Allowed license documents");
-        await Assert.That(update.Stdout).Contains($"| 例示ライセンス | 1 | {DocumentReference} | - | `example_license.txt` (`aaaaaaaa...`) |");
+        await Assert.That(update.Stdout).Contains($"| 例示ライセンス | 1 | {DocumentReference} | - | example_license.txt (`aaaaaaaa...`) |");
         await Assert.That(update.Stdout).Contains("<summary>例示ライセンス: packages (1)</summary>");
     }
 
@@ -2240,6 +2242,44 @@ public sealed class CliCheckTests
         await Assert.That(result.Stdout).IsEmpty();
         await Assert.That(result.Stderr).Contains(OtherDocumentHash);
         await Assert.That(File.Exists(files.Baseline)).IsFalse();
+    }
+
+    // The length a link reports is its own, so the file behind it would look empty and be replaced.
+    [Test]
+    public async Task Check_UpdateBaselineThroughLink_KeepsRecordedDocuments()
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", DocumentHash));
+        await files.CheckAsync("--allow-license-documents", DocumentHash, "--baseline", files.Baseline, "--update-baseline");
+        var before = await File.ReadAllTextAsync(files.Baseline);
+        try
+        {
+            File.CreateSymbolicLink(files.SecondBaseline, files.Baseline);
+        }
+        catch (IOException exception)
+        {
+            Skip.Test($"Symbolic links are not permitted here: {exception.Message}");
+        }
+
+        var update = await files.CheckAsync("--baseline", files.SecondBaseline, "--update-baseline");
+
+        await Assert.That(update.ExitCode).IsEqualTo(0).Because(update.Stderr);
+        await Assert.That(await File.ReadAllTextAsync(files.Baseline)).IsEqualTo(before);
+    }
+
+    [Test]
+    [Arguments("text")]
+    [Arguments("markdown")]
+    public async Task Check_WithDocumentThatWasNotRead_DoesNotAskToAllowIt(string format)
+    {
+        using var files = new DocumentCheckFiles();
+        await files.WriteReportAsync(("one", "1.0.0", string.Empty));
+
+        var result = await files.CheckAsync("--format", format);
+
+        await Assert.That(result.ExitCode).IsEqualTo(2);
+        await Assert.That(result.Stdout).Contains("could not be read");
+        await Assert.That(result.Stdout).DoesNotContain("License documents not allowed");
     }
 
     [Test]

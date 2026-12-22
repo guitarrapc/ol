@@ -48,14 +48,14 @@ ol check --report scan.json --allow-licenses MIT \
 
 同じ条文でも、参照か主張が違えば別のエントリにする。
 
-`--update-baseline` は既存のエントリと、人が書いた内容を残す。許可した部品は `acknowledged` に書かない。条文を自動で許可することはない。レポートにないハッシュを保存しようとした場合と、置き換える baseline が壊れている場合は、exit `1` とする。
+`--update-baseline` は既存のエントリと、人が書いた内容を残す。許可した部品は `acknowledged` に書かない。条文を自動で許可することはない。保存済みでなく、許可できる部品にもないハッシュを保存しようとした場合と、置き換える baseline が壊れている場合は、exit `1` とする。
 
 ### 許可の条件
 
 次をすべて満たす部品を許可する。
 
-1. baseline で承認できる部品である。
-2. SPDX と一致しない文書が 1 つ以上あり、すべて許可済みである。
+1. baseline で承認できる部品である。収集エラーがなく、列挙されたライセンスにも許可していないものがない。
+2. SPDX と一致しない文書が 1 つ以上あり、すべて許可済みである。読めなかった文書はハッシュがないので、許可できない。
 3. 参照と主張が、エントリと同じである。保存しない許可では確認しない。
 
 | 変化 | 結果 |
@@ -78,9 +78,9 @@ ol check --report scan.json --allow-licenses MIT \
 
 3 を新たに加え、1 と 2 がないときだけ使う。同梱した第三者のライセンスかもしれないので、判定には使わず、ハッシュだけを記録する。
 
-3 で読むのは、拡張子がないか文書の拡張子を持つファイルに限る。`license.go` や `License.dll` を除くためである。SPDX ID が判明した部品と、すでに文書がある部品では、3 を使わない。
+3 で読むのは、拡張子がないファイル、文書の拡張子を持つファイル、`2.0` のようなバージョンで終わるファイルに限る。`license.go` や `License.dll` を除くためである。SPDX ID が判明した部品と、すでに文書がある部品では、3 を使わない。
 
-3 で見つかっても、宣言された GitHub ファイルの取得は続ける。現在は文書が 1 つでもあると取得しないため、そのままでは判定できていた部品が `unknown` になりうる。
+3 で見つかっても、宣言された GitHub ファイルの取得は続ける。以前の「文書が 1 つでもあれば取得しない」という条件のままでは、判定できていた部品が `unknown` になりうるためである。
 
 ### 表示
 
@@ -88,7 +88,7 @@ ol check --report scan.json --allow-licenses MIT \
 
 | License | Packages | Declared reference | Claims | Document |
 |---|---:|---|---|---|
-| Microsoft .NET Library License | 74 | `http://go.microsoft.com/fwlink/?LinkId=329770` | - | `dotnet_library_license.txt` (`f1db688d...`) |
+| Microsoft .NET Library License | 74 | `http://go.microsoft.com/fwlink/?LinkId=329770` | - | dotnet_library_license.txt (`f1db688d...`) |
 
 `title` がなければ `(untitled)` とする。markdown では、対象パッケージを折りたたんで表示する。未許可の表では、コピーして指定できるようハッシュを省略しない。
 
@@ -122,11 +122,12 @@ ol check --report scan.json --allow-licenses MIT \
 - 1 つの部品が複数の参照を持てるので、参照は配列にした。
 - 同じパッケージは assets file ごとに収集される。3 の文書を毎回記録すると、プロジェクト数で fingerprint が変わる。そのため最初の assets file でだけ記録する。1 と 2 の文書には、以前からこの重複がある。
 - 空のファイルを先に作って `--update-baseline` する使い方がある。空の baseline は、エラーにせず置き換える。
+- 読めないファイルを無視すると、隣の文書を許可しただけで部品が通る。そのため、読めなかったことも証跡に残す。取得に失敗した GitHub ファイルと、pip が宣言したのに存在しないファイルも同じである。
 - 人が baseline を編集すると、BOM が付くことがある。BOM 付きの baseline も読む。
 
 ## 対象外
 
 - 同梱ファイルを読めない Maven、pnpm、Yarn、Composer、Bundler、SwiftPM、CocoaPods。
 - Go の `PATENTS` など、名前に `license` を含まない文書。
-- baseline の fingerprint に `contentSha256` を含めること。`ComputeFingerprint` のコメントとは食い違っている。
+- baseline の fingerprint に `contentSha256` を含めること。
 - 定期 scan と更新 PR の自動作成。Cysharp/Actions で扱う。

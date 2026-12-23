@@ -260,6 +260,7 @@ internal sealed class SpdxLicenseTemplateProgram
                 if (TryReadEscape(expression, ref position, out value, out var category)) break;
                 return Node.OneOf(new CharacterClass([new CharacterRange('\0', '\0', category)], negated: false));
             case '^' or '$' or '*' or '+' or '?':
+            case '{' when BoundedQuantifierLength(expression[(position - 1)..]) != 0:
                 throw UnsupportedExpression();
         }
 
@@ -301,14 +302,19 @@ internal sealed class SpdxLicenseTemplateProgram
             if (position >= expression.Length) throw UnsupportedExpression();
             var low = expression[position++];
             if (low == ']' && !first) return new CharacterClass([.. ranges], negated);
+            // Class subtraction and POSIX-style names would otherwise read as literal brackets.
+            if (position < expression.Length
+                && ((low == '-' && !first && expression[position] == '[') || (low == '[' && expression[position] == ':'))) throw UnsupportedExpression();
             first = false;
-            if (low == '\\' && !TryReadEscape(expression, ref position, out low, out var category))
+            var escaped = low == '\\';
+            if (escaped && !TryReadEscape(expression, ref position, out low, out var category))
             {
                 ranges.Add(new CharacterRange('\0', '\0', category));
                 continue;
             }
 
-            if (position + 1 >= expression.Length || expression[position] != '-' || expression[position + 1] == ']')
+            // .NET never starts a range at an escaped hyphen.
+            if ((escaped && low == '-') || position + 1 >= expression.Length || expression[position] != '-' || expression[position + 1] == ']')
             {
                 low = Fold(low);
                 ranges.Add(new CharacterRange(low, low, '\0'));
@@ -318,14 +324,23 @@ internal sealed class SpdxLicenseTemplateProgram
             position++;
             var high = expression[position++];
             if (high == '[' || (high == '\\' && !TryReadEscape(expression, ref position, out high, out _)) || high < low) throw UnsupportedExpression();
-            ranges.Add(new CharacterRange(low, high, '\0'));
-            // Documents hold only the folded quotation mark, so a range spanning any mark must accept that one.
-            for (var value = (int)low; value <= high; value++)
-            {
-                if (Fold((char)value) != FoldedQuote) continue;
-                ranges.Add(new CharacterRange(FoldedQuote, FoldedQuote, '\0'));
-                break;
-            }
+            AddFoldedRange(ranges, low, high);
+        }
+    }
+
+    /// <summary>Adds what every character of a range folds to, so that a range and its characters written singly compare alike.</summary>
+    private static void AddFoldedRange(List<CharacterRange> ranges, char low, char high)
+    {
+        // An ASCII character folds to an ASCII character.
+        Span<bool> folded = high < 128 ? stackalloc bool[128] : new bool[char.MaxValue + 1];
+        folded.Clear();
+        for (var value = (int)low; value <= high; value++) folded[Fold((char)value)] = true;
+        for (var value = 0; value < folded.Length; value++)
+        {
+            if (!folded[value]) continue;
+            var start = value;
+            while (value + 1 < folded.Length && folded[value + 1]) value++;
+            ranges.Add(new CharacterRange((char)start, (char)value, '\0'));
         }
     }
 
@@ -349,15 +364,16 @@ internal sealed class SpdxLicenseTemplateProgram
                 position++;
                 break;
             case '{':
-                var end = expression[position..].IndexOf('}');
-                if (end < 0) return false;
-                var bounds = expression.Slice(position + 1, end - 1);
+                // Braces that do not spell a quantifier are literal; a quantifier whose bounds do not fit is an error.
+                var length = BoundedQuantifierLength(expression[position..]);
+                if (length == 0) return false;
+                var bounds = expression.Slice(position + 1, length - 2);
                 var comma = bounds.IndexOf(',');
-                if (!int.TryParse(comma < 0 ? bounds : bounds[..comma], NumberStyles.None, null, out minimum)) return false;
+                if (!int.TryParse(comma < 0 ? bounds : bounds[..comma], NumberStyles.None, null, out minimum)) throw UnsupportedExpression();
                 if (comma < 0) maximum = minimum;
-                else if (comma + 1 < bounds.Length && !int.TryParse(bounds[(comma + 1)..], NumberStyles.None, null, out maximum)) return false;
+                else if (comma + 1 < bounds.Length && !int.TryParse(bounds[(comma + 1)..], NumberStyles.None, null, out maximum)) throw UnsupportedExpression();
                 if (maximum < minimum) throw UnsupportedExpression();
-                position += end + 1;
+                position += length;
                 break;
             default:
                 return false;
@@ -365,6 +381,21 @@ internal sealed class SpdxLicenseTemplateProgram
 
         if (position < expression.Length && expression[position] == '?') position++;
         return true;
+    }
+
+    /// <summary>Measures a leading <c>{n}</c>, <c>{n,}</c>, or <c>{n,m}</c>, or returns zero when the brace is literal.</summary>
+    private static int BoundedQuantifierLength(ReadOnlySpan<char> expression)
+    {
+        var index = 1;
+        while (index < expression.Length && char.IsAsciiDigit(expression[index])) index++;
+        if (index == 1) return 0;
+        if (index < expression.Length && expression[index] == ',')
+        {
+            index++;
+            while (index < expression.Length && char.IsAsciiDigit(expression[index])) index++;
+        }
+
+        return index < expression.Length && expression[index] == '}' ? index + 1 : 0;
     }
 
     private static ArgumentException UnsupportedExpression()
@@ -408,10 +439,9 @@ internal sealed class SpdxLicenseTemplateProgram
         public static readonly CharacterClass Whitespace = new([new('\0', '\0', 's')], negated: false);
         public static readonly CharacterClass Quotation = new([new(FoldedQuote, FoldedQuote, '\0')], negated: false);
 
-        /// <summary>Tests one folded character without regard to the case the class was written in.</summary>
+        /// <summary>Tests one folded character; literal ranges hold folded characters too.</summary>
         public bool Contains(char folded)
         {
-            var upper = char.ToUpperInvariant(folded);
             for (var index = 0; index < ranges.Length; index++)
             {
                 var range = ranges[index];
@@ -423,7 +453,7 @@ internal sealed class SpdxLicenseTemplateProgram
                     'D' => !char.IsDigit(folded),
                     'w' => IsWordCharacter(folded),
                     'W' => !IsWordCharacter(folded),
-                    _ => (folded >= range.Low && folded <= range.High) || (upper >= range.Low && upper <= range.High),
+                    _ => folded >= range.Low && folded <= range.High,
                 };
                 if (contained) return !negated;
             }
@@ -605,7 +635,7 @@ internal sealed class SpdxLicenseTemplateProgram
         {
             var accumulated = start + count;
             var accumulatedCount = 0;
-            for (var index = 0; index < branches.Length; index++)
+            for (var index = 0; index < branches.Length && !Exhausted; index++)
             {
                 var branch = accumulated + accumulatedCount;
                 Copy(start, branch, count);
@@ -690,6 +720,7 @@ internal sealed class SpdxLicenseTemplateProgram
 
         private void Copy(int source, int destination, int count)
         {
+            Work += count;
             EnsureCapacity(destination + count);
             ranges.AsSpan(source, count).CopyTo(ranges.AsSpan(destination));
         }

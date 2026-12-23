@@ -379,6 +379,16 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("[^#-/]", "'", false)]
     [Arguments("[a-z]", "'", false)]
     [Arguments("[^a-z]", "'", true)]
+    [Arguments("a{", "a{", true)]
+    [Arguments("a{,2}", "a{,2}", true)]
+    [Arguments("a{x}", "a{x}", true)]
+    [Arguments("a\\{2}", "a{2}", true)]
+    [Arguments("[-[]", "[", true)]
+    [Arguments("[a\\-[]", "-", true)]
+    [Arguments("[]a]", "]", true)]
+    [Arguments("[\\--z]", "a", false)]
+    [Arguments("[\\--z]", "z", true)]
+    [Arguments("[+-\\-]", ",", true)]
     [Arguments("\\w+", "e\u0301", true)]
     [Arguments("\\W", "\u0301", false)]
     [Arguments("\\w", "\u203f", true)]
@@ -397,14 +407,26 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("\\S")]
     [Arguments("[\\w-]")]
     [Arguments("[^\\w-]")]
-    public async Task Match_CharacterCategory_AgreesWithRegexForEveryCharacter(string expression)
+    [Arguments("[A-Z]")]
+    [Arguments("[a-z]")]
+    [Arguments("[^A-Z]")]
+    [Arguments("[^a-z]")]
+    [Arguments("[K-K]")]
+    [Arguments("[K]")]
+    [Arguments("K")]
+    [Arguments("[\u212a-\u212b]")]
+    [Arguments("[\u00c0-\u024f]")]
+    [Arguments("[\u0370-\u03ff]")]
+    public async Task Match_SingleCharacterExpression_AgreesWithRegexForEveryCharacter(string expression)
     {
         var matcher = CreateDelimitedMatcher(expression);
         var reference = CreateReference(expression);
         var differences = new List<string>();
         for (var value = 0; value <= char.MaxValue; value++)
         {
-            if (char.IsSurrogate((char)value)) continue;
+            // Quotation marks are equivalent to each other here by design, unlike in .NET.
+            // U+A7DC is excluded because .NET pairs it with U+019B in Regex but not yet in char.ToLowerInvariant.
+            if (char.IsSurrogate((char)value) || "\ua7dc'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a".Contains((char)value)) continue;
             var text = ((char)value).ToString();
             if (MatchesVariable(matcher, text) != reference.IsMatch(text)) differences.Add($"U+{value:X4}");
         }
@@ -430,6 +452,65 @@ public sealed class SpdxLicenseTextMatcherTests
         }
 
         await Assert.That(string.Join('\n', differences.Take(10))).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Constructor_ArbitrarySyntax_NeverAcceptsAnExpressionRegexReadsDifferently()
+    {
+        const string alphabet = "aabB1-[]^{}2,()|*+?.\\wds: ";
+        var random = new Random(20261224);
+        var differences = new List<string>();
+        var compared = 0;
+        for (var iteration = 0; iteration < 20_000; iteration++)
+        {
+            var expression = string.Concat(Enumerable.Range(0, random.Next(1, 10)).Select(_ => alphabet[random.Next(alphabet.Length)]));
+            SpdxLicenseTextMatcher matcher;
+            try
+            {
+                matcher = CreateDelimitedMatcher(expression);
+            }
+            catch (ArgumentException)
+            {
+                continue;
+            }
+
+            Regex reference;
+            try
+            {
+                reference = CreateReference(expression);
+            }
+            catch (ArgumentException)
+            {
+                differences.Add($"{expression} is accepted");
+                continue;
+            }
+
+            compared++;
+            // The expression itself is a likely match when syntax is mistaken for literals.
+            string[] values = ["", "a", "b", "-", "[", "a]", "a1b", expression, .. Enumerable.Range(0, 4).Select(_ => string.Concat(Enumerable.Range(0, random.Next(5)).Select(_ => alphabet[random.Next(alphabet.Length)])))];
+            foreach (var value in values)
+            {
+                if (MatchesVariable(matcher, value) != reference.IsMatch(value)) differences.Add($"{expression} on '{value}'");
+            }
+        }
+
+        await Assert.That(string.Join('\n', differences.Take(10))).IsEqualTo("");
+        await Assert.That(compared).IsGreaterThan(1000);
+    }
+
+    [Test]
+    [Arguments(32)]
+    [Arguments(1024)]
+    public async Task IsMatch_AlternationExceedingTheWorkLimit_StopsNearTheLimit(int branches)
+    {
+        const long limit = 1_000_000;
+        var program = SpdxLicenseTemplateProgram.Compile($"<<var;name=\"v\";original=\"\";match=\".*x(?:{string.Join('|', Enumerable.Repeat("a", branches))})\">>");
+        var text = string.Concat(Enumerable.Repeat("xy", 50_000));
+
+        program.IsMatch(text, limit, out var exhausted, out var work);
+
+        await Assert.That(exhausted).IsTrue();
+        await Assert.That(work).IsLessThan(limit + 5 * text.Length);
     }
 
     private static string GenerateExpression(Random random, int depth)
@@ -468,6 +549,16 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("(a)\\1")]
     [Arguments("a**")]
     [Arguments("a{3,1}")]
+    [Arguments("a{2}{2}")]
+    [Arguments("a{2}?{2}")]
+    [Arguments("{2}")]
+    [Arguments("(a|{2,})")]
+    [Arguments("a{2147483648}")]
+    [Arguments("a{1,2147483648}")]
+    [Arguments("[a-z-[aeiou]]")]
+    [Arguments("[a-[b]]")]
+    [Arguments("[\\w-[b]]")]
+    [Arguments("[[:alpha:]]")]
     [Arguments("^start")]
     public async Task Constructor_UnsupportedVariableExpression_RejectsTemplate(string expression)
     {

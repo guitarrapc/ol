@@ -14,13 +14,13 @@ namespace Ol.Core.Spdx;
 internal sealed class SpdxLicenseTemplateProgram
 {
     /// <summary>The deepest nesting of optional rules, and of groups in one expression, a template may use.</summary>
-    /// <remarks>Compiling and matching recurse once per level, so unbounded nesting would overflow the stack.</remarks>
+    /// <remarks>Matching recurses once per level, and so does compiling a group, so unbounded nesting would overflow the stack.</remarks>
     public const int MaximumNestingDepth = 64;
 
     /// <summary>The folded character every quotation mark compares as.</summary>
     private const char FoldedQuote = '"';
 
-    // Reading every bundled template at startup classifies each character once, so ASCII is a table lookup.
+    // Every template is read at startup, so classifying an ASCII character is a table lookup.
     private static readonly CharacterKind[] AsciiKinds = CreateAsciiKinds();
 
     private readonly string literals;
@@ -157,6 +157,7 @@ internal sealed class SpdxLicenseTemplateProgram
     {
         var expression = ReadVariableMatch(rule);
         var position = 1;
+        // A lone quantified wildcard needs no nodes to be validated, which keeps startup from allocating for it.
         if (expression.Length > 1 && expression[0] == '.'
             && TryReadQuantifier(expression, ref position, out _, out _)
             && position == expression.Length) return;
@@ -173,7 +174,7 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <summary>Matches a complete document already converted by <see cref="Fold(ReadOnlySpan{char}, Span{char})"/>.</summary>
     /// <param name="foldedText">The folded document.</param>
     /// <param name="workLimit">The number of character and position steps this match may spend.</param>
-    /// <param name="exhausted">Whether the limit ended the match before it was decided.</param>
+    /// <param name="exhausted">Whether the match spent more than the limit, in which case it reports no match.</param>
     /// <param name="work">The number of steps spent.</param>
     public bool IsMatch(ReadOnlySpan<char> foldedText, long workLimit, out bool exhausted, out long work)
     {
@@ -219,9 +220,20 @@ internal sealed class SpdxLicenseTemplateProgram
     private static ReadOnlySpan<char> ReadVariableMatch(ReadOnlySpan<char> rule)
     {
         const string marker = "match=\"";
-        var start = rule.IndexOf(marker, StringComparison.Ordinal);
+        var start = -1;
+        for (var search = 0; search < rule.Length;)
+        {
+            var found = rule[search..].IndexOf(marker, StringComparison.Ordinal);
+            if (found < 0) break;
+            search += found + marker.Length;
+            // The attribute follows a separator, so one whose name merely ends in "match" is not read as the expression.
+            var before = rule[..(search - marker.Length)].TrimEnd();
+            if (before.Length == 0 || before[^1] != ';') continue;
+            if (start >= 0) throw new ArgumentException("SPDX variable rule has more than one match expression.", nameof(rule));
+            start = search;
+        }
+
         if (start < 0) throw new ArgumentException("SPDX variable rule has no match expression.", nameof(rule));
-        start += marker.Length;
         for (var i = start; i < rule.Length; i++)
         {
             if (rule[i] != '"') continue;
@@ -324,7 +336,7 @@ internal sealed class SpdxLicenseTemplateProgram
     }
 
     /// <summary>Reads the character after a backslash as either a literal character or a class category.</summary>
-    /// <returns><see langword="true" /> for a literal character; <see langword="false" /> for a category.</returns>
+    /// <returns><see langword="true" /> for a literal character, and <see langword="false" /> for a category.</returns>
     private static bool TryReadEscape(ReadOnlySpan<char> expression, ref int position, out char value, out char category)
     {
         if (position >= expression.Length) throw UnsupportedExpression();
@@ -342,10 +354,20 @@ internal sealed class SpdxLicenseTemplateProgram
             case 'v': value = '\v'; return true;
         }
 
-        // .NET reserves an escaped word character, and the two joiners, for escapes it may define later.
-        if (IsWordCharacter(value) || value is '\u200c' or '\u200d') throw UnsupportedExpression();
+        // An escaped word character or joiner is either an escape this matcher does not implement or an error in .NET.
+        if (IsNameCharacter(value)) throw UnsupportedExpression();
+        if (value is '<' or '\'')
+        {
+            // A name or number closed by the matching delimiter can spell a backreference, so the escape is rejected.
+            var end = position;
+            while (end < expression.Length && IsNameCharacter(expression[end])) end++;
+            if (end != position && end < expression.Length && expression[end] == (value == '<' ? '>' : '\'')) throw UnsupportedExpression();
+        }
+
         return true;
     }
+
+    private static bool IsNameCharacter(char value) => IsWordCharacter(value) || value is '\u200c' or '\u200d';
 
     private static CharacterClass ParseClass(ReadOnlySpan<char> expression, ref int position)
     {
@@ -403,7 +425,7 @@ internal sealed class SpdxLicenseTemplateProgram
                 position++;
                 break;
             case '{':
-                // Braces that do not spell a quantifier are literal; a quantifier whose bounds do not fit is an error.
+                // Braces that do not spell a quantifier are literal. A quantifier whose bounds do not fit is an error.
                 var length = BoundedQuantifierLength(expression[position..]);
                 if (length == 0) return false;
                 var bounds = expression.Slice(position + 1, length - 2);
@@ -814,7 +836,7 @@ internal sealed class SpdxLicenseTemplateProgram
         }
 
         /// <summary>Replaces the set at <paramref name="start"/> with the positions reachable through one operation.</summary>
-        /// <returns>The new set's range count; zero when nothing is reachable or the work limit is spent.</returns>
+        /// <returns>The new set's range count, which is zero when nothing is reachable or the work limit is spent.</returns>
         private int Apply(in Node node, int start, int count)
         {
             Work += count;
@@ -844,7 +866,7 @@ internal sealed class SpdxLicenseTemplateProgram
         {
             var output = start + count;
             var written = 0;
-            // A probe of at most two characters is searched in linear time; the rest is compared and counted here.
+            // A probe of at most two characters is searched in linear time. The rest is compared and counted here.
             var probe = literal[..Math.Min(2, literal.Length)];
             for (var index = 0; index < count && !Exhausted; index++)
             {
@@ -962,20 +984,68 @@ internal sealed class SpdxLicenseTemplateProgram
         {
             ref readonly var child = ref node.Children![0];
             for (var iteration = 0; iteration < node.First && count != 0; iteration++) count = Apply(in child, start, count);
-            for (var iteration = node.First; iteration < node.Second && count != 0 && !Exhausted; iteration++)
+            if (count == 0 || node.First >= node.Second) return count;
+
+            // Only the positions the last iteration added can add more. Repeating the child over the whole
+            // set would spend work quadratic in the length of a run the child matches.
+            var added = start + count;
+            var addedCount = count;
+            Copy(start, added, count);
+            for (var iteration = node.First; iteration < node.Second && !Exhausted; iteration++)
             {
-                var next = start + count;
-                Copy(start, next, count);
-                var nextCount = Apply(in child, next, count);
-                if (nextCount == 0) break;
-                var merged = next + nextCount;
-                var mergedCount = MergeBehind(start, count, nextCount);
-                if (mergedCount == count && ranges.AsSpan(merged, count).SequenceEqual(ranges.AsSpan(start, count))) break;
+                var reachedCount = Apply(in child, added, addedCount);
+                if (reachedCount != 0 && ranges[added].Start > ranges[added - 1].End + 1)
+                {
+                    // Everything reached lies beyond the set, so it extends the set where it stands.
+                    count += reachedCount;
+                    addedCount = reachedCount;
+                    Copy(added, start + count, addedCount);
+                    added = start + count;
+                    continue;
+                }
+
+                addedCount = Replace(added, reachedCount, SubtractBehind(start, count, reachedCount));
+                if (addedCount == 0) break;
+                var mergedCount = MergeBehind(start, count, addedCount);
+                var merged = added + addedCount;
+                Copy(added, merged + mergedCount, addedCount);
                 Copy(merged, start, mergedCount);
+                Copy(merged + mergedCount, start + mergedCount, addedCount);
                 count = mergedCount;
+                added = start + count;
             }
 
             return count;
+        }
+
+        /// <summary>Writes behind two consecutive sets the positions of the second that the first lacks.</summary>
+        private int SubtractBehind(int start, int count, int secondCount)
+        {
+            var left = start;
+            var leftEnd = start + count;
+            var output = leftEnd + secondCount;
+            var written = 0;
+            Work += count + secondCount;
+            for (var right = leftEnd; right < output; right++)
+            {
+                var range = ranges[right];
+                var position = range.Start;
+                while (position <= range.End)
+                {
+                    while (left < leftEnd && ranges[left].End < position) left++;
+                    if (left == leftEnd || ranges[left].Start > range.End)
+                    {
+                        Emit(output, ref written, position, range.End);
+                        break;
+                    }
+
+                    if (ranges[left].Start > position) Emit(output, ref written, position, ranges[left].Start - 1);
+                    if (ranges[left].End >= range.End) break;
+                    position = ranges[left].End + 1;
+                }
+            }
+
+            return written;
         }
 
         /// <summary>Replaces the first of two consecutive sets with their union.</summary>

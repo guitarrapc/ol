@@ -258,7 +258,7 @@ public sealed class SpdxLicenseTextMatcherTests
         SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
         """;
 
-    /// <summary>A template that a backtracking engine needs far longer than any reasonable timeout to reject.</summary>
+    /// <summary>A template whose five unbounded variables make a near match costly to reject.</summary>
     private const string BacktrackingTemplate = """
         shared <<var;name="a";original="";match=".+">> mark <<var;name="b";original="";match=".+">> mark <<var;name="c";original="";match=".+">> mark <<var;name="d";original="";match=".+">> mark <<var;name="e";original="";match=".+">> closing
         """;
@@ -300,7 +300,9 @@ public sealed class SpdxLicenseTextMatcherTests
         var matcher = new SpdxLicenseTextMatcher("test", [new("Costly", template), new("Example", "shared <<var;name=\"rest\";original=\"\";match=\".+\">>")]);
         var text = Encoding.UTF8.GetBytes("shared " + string.Concat(Enumerable.Repeat("x ", 500_000)));
 
-        // Without the limit Costly is merely rejected for its missing "!", and Example resolves.
+        // Costly requires a final "!" that neither document has, so only a spent limit keeps Example from resolving the long one.
+        await Assert.That(matcher.TryMatch("shared x x x x "u8, out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Example");
         await Assert.That(matcher.TryMatch(text, out _)).IsFalse();
         await Assert.That(matcher.TryMatch(text, out _)).IsFalse();
     }
@@ -312,6 +314,11 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("\u2018", "\u2019")]
     [Arguments("``", "''")]
     [Arguments("`", "'")]
+    [Arguments("\u00ab", "\u00bb")]
+    [Arguments("\u2039", "\u203a")]
+    [Arguments("\u201e", "\u201f")]
+    [Arguments("\u201a", "\u201b")]
+    [Arguments("\u00b4", "\u00b4")]
     public async Task Match_QuotationVariant_ResolvesMit(string open, string close)
     {
         var text = QuotedMit
@@ -351,6 +358,8 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments(".{2,4}", "abcde", false)]
     [Arguments("-{1,2}", "--", true)]
     [Arguments("-{1,2}", "---", false)]
+    [Arguments("(?:bb*|){2,}aa", "aa", true)]
+    [Arguments("(?:(?:a?)+?..)?a", "babaa", false)]
     [Arguments("(The name of.+may not)|(Neither the name of.+nor the names of (its|their) contributors may)", "Neither the name of X nor the names of their contributors may", true)]
     [Arguments("(The name of.+may not)|(Neither the name of.+nor the names of (its|their) contributors may)", "Neither the name of X nor the names of our contributors may", false)]
     public async Task Match_VariableExpression_AppliesTheExpression(string expression, string value, bool expected)
@@ -392,10 +401,50 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("\\w+", "e\u0301", true)]
     [Arguments("\\W", "\u0301", false)]
     [Arguments("\\w", "\u203f", true)]
+    [Arguments("a\\nb", "a\nb", true)]
+    [Arguments("a\\nb", "a\rb", false)]
+    [Arguments("a\\rb", "a\rb", true)]
+    [Arguments("a\\tb", "a\tb", true)]
+    [Arguments("a\\tb", "a b", false)]
+    [Arguments("a\\fb", "a\fb", true)]
+    [Arguments("a\\vb", "a\vb", true)]
+    [Arguments("a\\vb", "a\fb", false)]
+    [Arguments("\\(\\<", "(<", true)]
+    [Arguments("\\<a", "<a", true)]
+    [Arguments("\\<a", "a", false)]
+    [Arguments("Women\\'s", "women's", true)]
     public async Task Match_DelimitedVariableExpression_AgreesWithRegex(string expression, string value, bool expected)
     {
         await Assert.That(MatchesRegex(expression, value)).IsEqualTo(expected);
         await Assert.That(MatchesVariable(CreateDelimitedMatcher(expression), value)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("'", "\u201c", true)]
+    [Arguments("'", "a", false)]
+    [Arguments("[^']", "\"", false)]
+    [Arguments("[^']", "a", true)]
+    [Arguments("[#-/]", "`", true)]
+    [Arguments("[#-&]", "`", false)]
+    public async Task Match_QuotationMarkInVariableExpression_StandsForEveryQuotationMark(string expression, string value, bool expected)
+    {
+        await Assert.That(MatchesVariable(CreateDelimitedMatcher(expression), value)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("[ab]{0,6000}", 6000, "", true)]
+    [Arguments("[ab]{0,6000}", 6001, "", false)]
+    [Arguments("(?:a|b){0,9000}", 4200, "", true)]
+    [Arguments("\\w{2,8000}", 6000, "", true)]
+    [Arguments("\\w{2,8000}", 8001, "", false)]
+    [Arguments("(ab|a){0,5000}b", 5000, "b", true)]
+    [Arguments("(ab|a){0,5000}b", 5001, "b", false)]
+    [Arguments("(aa)*", 8000, "", true)]
+    [Arguments("(aa)*", 8001, "", false)]
+    public async Task Match_LargeBoundedQuantifierOverAPlainRun_IsDecidedWithinTheWorkLimit(string expression, int length, string ending, bool expected)
+    {
+        // A spent limit reports no match, so the accepted rows show the limit was not reached and the others pin the bound.
+        await Assert.That(MatchesVariable(CreateDelimitedMatcher(expression), new string('a', length) + ending)).IsEqualTo(expected);
     }
 
     [Test]
@@ -459,7 +508,7 @@ public sealed class SpdxLicenseTextMatcherTests
     [Test]
     public async Task Constructor_ArbitrarySyntax_NeverAcceptsAnExpressionRegexReadsDifferently()
     {
-        const string alphabet = "aabB1-[]^{}2,()|*+?.\\wds: _";
+        const string alphabet = "aabB1-[]^{}2,()|*+?.\\wds: _<>'$";
         var random = new Random(20261224);
         var differences = new List<string>();
         var compared = 0;
@@ -481,7 +530,7 @@ public sealed class SpdxLicenseTextMatcherTests
             {
                 reference = CreateReference(expression);
             }
-            catch (ArgumentException)
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
             {
                 differences.Add($"{expression} is accepted");
                 continue;
@@ -538,40 +587,48 @@ public sealed class SpdxLicenseTextMatcherTests
     [Test]
     public async Task Constructor_ExpressionNestedBeyondTheDepthLimit_RejectsTemplate()
     {
-        var expression = new string('(', 100) + "a" + new string(')', 100);
+        const int limit = SpdxLicenseTemplateProgram.MaximumNestingDepth;
 
-        await Assert.That(() => CreateDelimitedMatcher(expression)).Throws<ArgumentException>();
+        await Assert.That(MatchesVariable(CreateDelimitedMatcher(new string('(', limit) + "a" + new string(')', limit)), "a")).IsTrue();
+        await Assert.That(() => CreateDelimitedMatcher(new string('(', limit + 1) + "a" + new string(')', limit + 1))).Throws<ArgumentException>();
     }
 
     [Test]
     public async Task Constructor_OptionalRulesNestedBeyondTheDepthLimit_RejectsTemplate()
     {
-        var template = string.Concat(Enumerable.Repeat("<<beginOptional>>a ", 100)) + string.Concat(Enumerable.Repeat("<<endOptional>>", 100));
+        const int limit = SpdxLicenseTemplateProgram.MaximumNestingDepth;
+        static string Nested(int depth) => "begin " + string.Concat(Enumerable.Repeat("<<beginOptional>>a ", depth)) + string.Concat(Enumerable.Repeat("<<endOptional>>", depth));
 
-        await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", template)])).Throws<ArgumentException>();
+        await Assert.That(new SpdxLicenseTextMatcher("test", [new("Example", Nested(limit))]).TryMatch("begin a a"u8, out _)).IsTrue();
+        await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", Nested(limit + 1))])).Throws<ArgumentException>();
     }
 
     [Test]
     public async Task Match_DocumentSpellingAnAnchorWithAnotherCase_KeepsEveryMatchingCandidate()
     {
         // The Kelvin sign lowers to "k", so both templates match and the document must stay ambiguous.
-        var matcher = new SpdxLicenseTextMatcher(
-            "test",
-            [new("A", "Kite 'foo'"), new("B", "<<var;name=\"v\";original=\"\";match=\"K\">>ite 'foo'")]);
+        SpdxLicenseTextTemplate[] templates = [new("A", "Kite 'foo'"), new("B", "<<var;name=\"v\";original=\"\";match=\"K\">>ite 'foo'")];
+        var matcher = new SpdxLicenseTextMatcher("test", templates);
 
-        await Assert.That(matcher.TryMatch("Kite 'foo'"u8, out _)).IsFalse();
-        await Assert.That(matcher.TryMatch("\u212aite \u201cfoo\u201d"u8, out _)).IsFalse();
+        foreach (var document in (string[])["Kite 'foo'", "\u212aite \u201cfoo\u201d"])
+        {
+            var text = Encoding.UTF8.GetBytes(document);
+            // Each template alone resolves the document, so resolving nothing means both were selected.
+            foreach (var template in templates) await Assert.That(new SpdxLicenseTextMatcher("test", [template]).TryMatch(text, out _)).IsTrue();
+            await Assert.That(matcher.TryMatch(text, out _)).IsFalse();
+        }
     }
 
     [Test]
     public async Task Match_WordThatMayJoinAVariable_KeepsEveryMatchingCandidate()
     {
         // "Kitex" satisfies both templates, because the whitespace between "Kite" and the variable is optional.
-        var matcher = new SpdxLicenseTextMatcher(
-            "test",
-            [new("A", "Kite <<var;name=\"v\";original=\"\";match=\"x\">> 'foo'"), new("B", "Kitex 'foo'")]);
+        SpdxLicenseTextTemplate[] templates = [new("A", "Kite <<var;name=\"v\";original=\"\";match=\"x\">> 'foo'"), new("B", "Kitex 'foo'")];
+        var text = "Kitex \u201cfoo\u201d"u8.ToArray();
 
-        await Assert.That(matcher.TryMatch("Kitex \u201cfoo\u201d"u8, out _)).IsFalse();
+        // Each template alone resolves the document, so resolving nothing means both were selected.
+        foreach (var template in templates) await Assert.That(new SpdxLicenseTextMatcher("test", [template]).TryMatch(text, out _)).IsTrue();
+        await Assert.That(new SpdxLicenseTextMatcher("test", templates).TryMatch(text, out _)).IsFalse();
     }
 
     [Test]
@@ -596,8 +653,9 @@ public sealed class SpdxLicenseTextMatcherTests
     public async Task Match_EveryBundledTemplate_IsSelectedWheneverItMatches()
     {
         var differences = new System.Collections.Concurrent.ConcurrentBag<string>();
-        var matched = 0;
-        Parallel.ForEach(ReadBundledTemplates(), template =>
+        var unmatched = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var templates = ReadBundledTemplates();
+        Parallel.ForEach(templates, template =>
         {
             var matcher = new SpdxLicenseTextMatcher("test", [template]);
             var program = SpdxLicenseTemplateProgram.Compile(template.Template);
@@ -615,13 +673,63 @@ public sealed class SpdxLicenseTextMatcherTests
                 var folded = new char[document.Length];
                 SpdxLicenseTemplateProgram.Fold(document, folded);
                 var expected = program.IsMatch(folded, long.MaxValue, out _, out _);
-                if (expected) Interlocked.Increment(ref matched);
+                // Every rendering must match, or the comparison below would hold for a document no template accepts.
+                if (!expected) unmatched.Add($"{template.LicenseId}#{variant}");
                 if (matcher.TryMatch(Encoding.UTF8.GetBytes(document), out _) != expected) differences.Add($"{template.LicenseId}#{variant}");
             }
         });
 
         await Assert.That(string.Join(' ', differences.Order().Take(20))).IsEqualTo("");
-        await Assert.That(matched).IsGreaterThan(3000);
+        await Assert.That(string.Join(' ', unmatched.Order().Take(20))).IsEqualTo("");
+        await Assert.That(templates).IsNotEmpty();
+    }
+
+    [Test]
+    [Arguments("BSD-2-Clause-FreeBSD", "BSD-2-Clause-Views")]
+    [Arguments("BSD-2-Clause-NetBSD", "BSD-2-Clause")]
+    [Arguments("bzip2-1.0.5", "bzip2-1.0.6")]
+    public async Task Match_BundledTextThatDiffersFromAnotherLicenseOnlyInQuotationMarks_ResolvesNothing(string licenseId, string otherLicenseId)
+    {
+        var templates = ReadBundledTemplates();
+        var template = templates.Single(template => template.LicenseId == licenseId);
+        var other = templates.Single(template => template.LicenseId == otherLicenseId);
+        var text = Encoding.UTF8.GetBytes(RenderTemplate(template.Template, keepOptional: true, static () => false));
+
+        // Each of the two templates alone resolves the text, so resolving nothing comes from both matching.
+        await Assert.That(new SpdxLicenseTextMatcher("test", [template]).TryMatch(text, out _)).IsTrue();
+        await Assert.That(new SpdxLicenseTextMatcher("test", [other]).TryMatch(text, out _)).IsTrue();
+        await Assert.That(CreateBundledMatcher().TryMatch(text, out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task Match_AttributeWhoseNameEndsInMatch_IsNotReadAsTheExpression()
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", "begin <<var; name=\"v\"; original=\"\"; nomatch=\"^bad\"; match=\"a\">> finish")]);
+
+        // The other attribute holds an unsupported anchor, so construction succeeds only if it is not read.
+        await Assert.That(matcher.TryMatch("begin a finish"u8, out _)).IsTrue();
+        await Assert.That(matcher.TryMatch("begin b finish"u8, out _)).IsFalse();
+        await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", "begin <<var;name=\"v\";original=\"\";nomatch=\".*\";match=\"^bad\">> finish")])).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Match_RequiredWordsLongerThanTheSearchedAnchor_StillSelectTheTemplate()
+    {
+        var first = new string('q', 300);
+        var second = new string('z', 200);
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", $"{first} {second} end"), new("Other", "unrelated words here")]);
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"{first} {second} end"), out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Example");
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"{first} {second[..^1]} end"), out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("<<var;name=\"v\";original=\"\";nomatch=\".*\">>")]
+    [Arguments("<<var;name=\"v\";original=\"\";match=\"a\";match=\"b\">>")]
+    public async Task Constructor_VariableWithoutExactlyOneMatchAttribute_RejectsTemplate(string rule)
+    {
+        await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", $"begin {rule} finish")])).Throws<ArgumentException>();
     }
 
     private static List<SpdxLicenseTextTemplate> ReadBundledTemplates()
@@ -644,20 +752,21 @@ public sealed class SpdxLicenseTextMatcherTests
         string ReadText() => Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
     }
 
-    /// <summary>Writes a document from a template, using each variable's original text.</summary>
+    /// <summary>Writes a document from a template, using a text each variable accepts.</summary>
     private static string RenderTemplate(string template, bool keepOptional, Func<bool> dropWhitespaceBesideRule)
     {
         var document = new StringBuilder();
         var depth = 0;
         var position = 0;
-        foreach (Match rule in Regex.Matches(template, "<<(.*?)>>", RegexOptions.Singleline))
+        // A rule starts at the last two of consecutive "<" characters, and the ones before them are literal text.
+        foreach (Match rule in Regex.Matches(template, "<<(?!<)(.*?)>>", RegexOptions.Singleline))
         {
             AppendLiteral(rule.Index, followsRule: position != 0, precedesRule: true);
             position = rule.Index + rule.Length;
             var body = rule.Groups[1].Value.Trim();
             if (body == "beginOptional") depth++;
             else if (body == "endOptional") depth--;
-            else if (depth == 0 || keepOptional) document.Append(Regex.Match(body, "original=\"((?:\\\\.|[^\"\\\\])*)\"", RegexOptions.Singleline).Groups[1].Value);
+            else if (depth == 0 || keepOptional) document.Append(VariableValue(body));
         }
 
         AppendLiteral(template.Length, followsRule: position != 0, precedesRule: false);
@@ -670,6 +779,16 @@ public sealed class SpdxLicenseTextMatcherTests
             if (followsRule && dropWhitespaceBesideRule()) literal = literal.TrimStart();
             if (precedesRule && dropWhitespaceBesideRule()) literal = literal.TrimEnd();
             document.Append(literal);
+        }
+
+        // The original text need not satisfy the expression, so texts the expression spells out are tried after it.
+        static string VariableValue(string rule)
+        {
+            var fields = Regex.Match(rule, "original=\"(.*)\";match=\"(.*)\"\\z", RegexOptions.Singleline);
+            var expression = new Regex($@"\A(?:{fields.Groups[2].Value})\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            var spelled = Regex.Replace(Regex.Replace(fields.Groups[2].Value, @"\[[^\]]*\]\{0,\d+\}", ""), @"\\(.)", "$1");
+            string[] seeds = [fields.Groups[1].Value, .. spelled.Split('|')];
+            return seeds.SelectMany(seed => Enumerable.Range(0, seed.Length + 1).Select(cut => seed[..^cut])).First(expression.IsMatch);
         }
     }
 
@@ -822,6 +941,23 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("[\\_]")]
     [Arguments("[a-\\_]")]
     [Arguments("^start")]
+    [Arguments("end$")]
+    [Arguments("\\x41")]
+    [Arguments("\\u0041")]
+    [Arguments("\\p{L}")]
+    [Arguments("\\cA")]
+    [Arguments("\\0")]
+    [Arguments("\\a")]
+    [Arguments("\\e")]
+    [Arguments("(?<n>a)")]
+    [Arguments("(?i)a")]
+    [Arguments("(?>a)")]
+    [Arguments("(?<=a)b")]
+    [Arguments("(a)\\<1>")]
+    [Arguments("\\<1>")]
+    [Arguments("\\'1'")]
+    [Arguments("(a)\\'a'")]
+    [Arguments("\\<a>")]
     public async Task Constructor_UnsupportedVariableExpression_RejectsTemplate(string expression)
     {
         await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", $"begin <<var;name=\"v\";original=\"\";match=\"{expression}\">> finish")]))

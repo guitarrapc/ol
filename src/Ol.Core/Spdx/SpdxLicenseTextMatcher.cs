@@ -10,12 +10,6 @@ namespace Ol.Core.Spdx;
 /// <param name="Template">The SPDX standard license template.</param>
 public readonly record struct SpdxLicenseTextTemplate(string LicenseId, string Template);
 
-/// <summary>Matches bounded UTF-8 license documents against a versioned SPDX template corpus.</summary>
-/// <remarks>
-/// Construction validates template rules and indexes required literal anchors. A candidate is
-/// compiled once on first use, after the anchor index selects it. Runtime matching bounds both document
-/// bytes and match work, never elapsed time, and more than one matching identifier is deliberately unresolved.
-/// </remarks>
 /// <summary>Names which observable evidence in a license document produced the identifier.</summary>
 public enum SpdxLicenseTextMatchKind : byte
 {
@@ -41,6 +35,12 @@ public static class SpdxLicenseTextMatchKinds
     };
 }
 
+/// <summary>Matches bounded UTF-8 license documents against a versioned SPDX template corpus.</summary>
+/// <remarks>
+/// Construction validates template rules and indexes required literal anchors. A candidate is
+/// compiled once on first use, after the anchor index selects it. Runtime matching bounds both document
+/// bytes and match work, never elapsed time, and more than one matching identifier is deliberately unresolved.
+/// </remarks>
 public sealed class SpdxLicenseTextMatcher
 {
     /// <summary>The default maximum document size accepted by the matcher.</summary>
@@ -49,11 +49,11 @@ public sealed class SpdxLicenseTextMatcher
     private const int MaximumDeclaredUrlChars = 512;
 
     /// <summary>The character and position steps one template may spend on one document.</summary>
-    /// <remarks>
-    /// The bundled templates spend about 1.3 million steps on the most expensive 1 MiB document observed,
-    /// so only a document built to be expensive reaches this limit.
-    /// </remarks>
     private const long MaximumMatchWork = 16 * 1024 * 1024;
+
+    /// <summary>The longest secondary anchor searched for before a template is matched.</summary>
+    /// <remarks>That search is not counted as match work, so its cost per document character has to be bounded here.</remarks>
+    private const int MaximumSecondaryAnchorLength = 64;
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly byte[]? templateBytes;
@@ -398,7 +398,8 @@ public sealed class SpdxLicenseTextMatcher
     private static RequiredAnchors FindRequiredAnchors(ReadOnlySpan<char> template)
     {
         SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary);
-        return new RequiredAnchors(primary, secondary);
+        // The start of a required word is required too, so a shortened anchor still never hides a match.
+        return new RequiredAnchors(primary, secondary.Length > MaximumSecondaryAnchorLength ? secondary[..MaximumSecondaryAnchorLength] : secondary);
     }
 
     private static RequiredAnchors FindRequiredAnchorsUtf8(ReadOnlySpan<byte> template)

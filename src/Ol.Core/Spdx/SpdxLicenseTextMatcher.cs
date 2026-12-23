@@ -38,7 +38,7 @@ public static class SpdxLicenseTextMatchKinds
 /// <summary>Matches bounded UTF-8 license documents against a versioned SPDX template corpus.</summary>
 /// <remarks>
 /// Construction validates template rules and indexes required literal anchors. A candidate is
-/// compiled once on first use, after the anchor index selects it. Runtime matching bounds both document
+/// compiled on first use, after the anchor index selects it, and one compiled program is kept. Runtime matching bounds both document
 /// bytes and match work, never elapsed time, and more than one matching identifier is deliberately unresolved.
 /// </remarks>
 public sealed class SpdxLicenseTextMatcher

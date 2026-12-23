@@ -323,7 +323,12 @@ internal sealed class SpdxLicenseTemplateProgram
                 // must repeat it rather than replace the bounds of a wildcard inside it.
                 return group.Kind is NodeKind.Text or NodeKind.Any ? Node.Sequence([group]) : group;
             case '\\':
-                if (TryReadEscape(expression, ref position, out value, out var category)) break;
+                if (TryReadEscape(expression, ref position, out value, out var category))
+                {
+                    if (value is '<' or '\'' && IsBackreferenceBody(expression[position..], value == '<' ? '>' : '\'')) throw UnsupportedExpression();
+                    break;
+                }
+
                 return Node.OneOf(new CharacterClass([new CharacterRange('\0', '\0', category)], negated: false));
             case '^' or '$' or '*' or '+' or '?':
             case '{' when BoundedQuantifierLength(expression[(position - 1)..]) != 0:
@@ -355,15 +360,24 @@ internal sealed class SpdxLicenseTemplateProgram
 
         // An escaped word character or joiner is either an escape this matcher does not implement or an error in .NET.
         if (IsNameCharacter(value)) throw UnsupportedExpression();
-        if (value is '<' or '\'')
+        return true;
+    }
+
+    /// <summary>Reports whether the text after an escaped delimiter is a group number or name closed by the other delimiter.</summary>
+    /// <remarks>Outside a class that spells a backreference. A number followed by anything but the delimiter stays literal text.</remarks>
+    private static bool IsBackreferenceBody(ReadOnlySpan<char> expression, char close)
+    {
+        var end = 0;
+        if (expression.Length != 0 && expression[0] is >= '1' and <= '9')
         {
-            // A name or number closed by the matching delimiter can spell a backreference, so the escape is rejected.
-            var end = position;
+            while (end < expression.Length && char.IsAsciiDigit(expression[end])) end++;
+        }
+        else
+        {
             while (end < expression.Length && IsNameCharacter(expression[end])) end++;
-            if (end != position && end < expression.Length && expression[end] == (value == '<' ? '>' : '\'')) throw UnsupportedExpression();
         }
 
-        return true;
+        return end != 0 && end < expression.Length && expression[end] == close;
     }
 
     private static bool IsNameCharacter(char value) => IsWordCharacter(value) || value is '\u200c' or '\u200d';
@@ -993,18 +1007,24 @@ internal sealed class SpdxLicenseTemplateProgram
             for (var iteration = node.First; iteration < node.Second && !Exhausted; iteration++)
             {
                 var reachedCount = Apply(in child, added, addedCount);
-                if (reachedCount != 0 && ranges[added].Start > ranges[added - 1].End + 1)
+                addedCount = Replace(added, reachedCount, SubtractBehind(start, count, reachedCount));
+                if (addedCount == 0) break;
+                var last = ranges[added - 1];
+                var first = ranges[added];
+                if (first.Start > last.End)
                 {
-                    // Everything reached lies beyond the set, so it extends the set where it stands.
-                    count += reachedCount;
-                    addedCount = reachedCount;
-                    Copy(added, start + count, addedCount);
+                    // Everything added lies beyond the set, so it extends the set without merging the whole of it.
+                    var joined = first.Start == last.End + 1 ? 1 : 0;
+                    var kept = added + addedCount;
+                    Copy(added, kept, addedCount);
+                    if (joined == 1) ranges[added - 1] = new PositionRange(last.Start, first.End);
+                    Copy(kept + joined, added, addedCount - joined);
+                    count += addedCount - joined;
+                    Copy(kept, start + count, addedCount);
                     added = start + count;
                     continue;
                 }
 
-                addedCount = Replace(added, reachedCount, SubtractBehind(start, count, reachedCount));
-                if (addedCount == 0) break;
                 var mergedCount = MergeBehind(start, count, addedCount);
                 var merged = added + addedCount;
                 Copy(added, merged + mergedCount, addedCount);
@@ -1020,11 +1040,23 @@ internal sealed class SpdxLicenseTemplateProgram
         /// <summary>Writes behind two consecutive sets the positions of the second that the first lacks.</summary>
         private int SubtractBehind(int start, int count, int secondCount)
         {
-            var left = start;
             var leftEnd = start + count;
             var output = leftEnd + secondCount;
             var written = 0;
-            Work += count + secondCount;
+            if (secondCount == 0) return 0;
+
+            // Ranges ascend, so the first set is searched for where the second begins instead of walked from its start.
+            var left = start;
+            var high = leftEnd;
+            var firstPosition = ranges[leftEnd].Start;
+            while (left < high)
+            {
+                var middle = left + ((high - left) >> 1);
+                if (ranges[middle].End < firstPosition) left = middle + 1;
+                else high = middle;
+            }
+
+            Work += leftEnd - left + secondCount;
             for (var right = leftEnd; right < output; right++)
             {
                 var range = ranges[right];

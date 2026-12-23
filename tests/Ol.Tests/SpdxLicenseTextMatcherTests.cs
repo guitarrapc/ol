@@ -413,6 +413,11 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("\\<a", "<a", true)]
     [Arguments("\\<a", "a", false)]
     [Arguments("Women\\'s", "women's", true)]
+    [Arguments("[\\<a>]", "a", true)]
+    [Arguments("[\\<1>]", "<", true)]
+    [Arguments("[\\<1>]", "2", false)]
+    [Arguments("\\<1a>", "<1a>", true)]
+    [Arguments("\\<1a>", "1a", false)]
     public async Task Match_DelimitedVariableExpression_AgreesWithRegex(string expression, string value, bool expected)
     {
         await Assert.That(MatchesRegex(expression, value)).IsEqualTo(expected);
@@ -486,6 +491,9 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("(ab|a){0,5000}b", 5001, "b", false)]
     [Arguments("(aa)*", 8000, "", true)]
     [Arguments("(aa)*", 8001, "", false)]
+    [Arguments("(aa|aaaa)*", 12000, "", true)]
+    [Arguments("(aa|aaaa)*", 12001, "", false)]
+    [Arguments("(?:aa|)*", 12000, "", true)]
     public async Task Match_LargeBoundedQuantifierOverAPlainRun_IsDecidedWithinTheWorkLimit(string expression, int length, string ending, bool expected)
     {
         // A spent limit reports no match, so the accepted rows show the limit was not reached and the others pin the bound.
@@ -905,6 +913,26 @@ public sealed class SpdxLicenseTextMatcherTests
 
         await Assert.That(string.Join('\n', differences.Take(5))).IsEqualTo("");
         await Assert.That(resolved).IsGreaterThan(100);
+    }
+
+    [Test]
+    [Arguments("(aa)*")]
+    [Arguments("(aa|aaaa)*")]
+    [Arguments("(?:aa|)*")]
+    [Arguments("(aa|aaaa){0,100000}")]
+    [Arguments("(ab|a)*")]
+    [Arguments("[ab]{0,100000}")]
+    [Arguments("(a|aa)+")]
+    public async Task IsMatch_RepeatOverALongerRun_SpendsWorkInProportion(string expression)
+    {
+        var program = SpdxLicenseTemplateProgram.Compile($"<<var;name=\"v\";original=\"\";match=\"{expression}\">>");
+
+        var matched = program.IsMatch(new string('a', 8_000), long.MaxValue, out _, out var work);
+        var matchedTwice = program.IsMatch(new string('a', 16_000), long.MaxValue, out _, out var workTwice);
+
+        // Quadratic work would quadruple, so a factor of three separates it from proportional work.
+        await Assert.That(matched && matchedTwice).IsTrue();
+        await Assert.That(workTwice).IsLessThan(3 * work);
     }
 
     [Test]

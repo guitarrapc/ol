@@ -164,8 +164,8 @@ internal sealed class SpdxLicenseTemplateProgram
         _ = ParseExpression(expression, new StringBuilder());
     }
 
-    /// <summary>Writes the case- and quotation-insensitive form of a document that programs compare against.</summary>
-    /// <remarks>The result keeps one character per input character. The SPDX matching guidelines treat every variation of quotation marks as equivalent.</remarks>
+    /// <summary>Writes the case-, quotation- and dash-insensitive form of a document that programs compare against.</summary>
+    /// <remarks>The result keeps one character per input character. The SPDX matching guidelines treat every variation of quotation marks as equivalent, and every variation of a dash.</remarks>
     public static void Fold(ReadOnlySpan<char> text, Span<char> destination)
     {
         for (var index = 0; index < text.Length; index++) destination[index] = Fold(text[index]);
@@ -189,9 +189,8 @@ internal sealed class SpdxLicenseTemplateProgram
     public static char Fold(char value)
     {
         if (value < 128) return value is >= 'A' and <= 'Z' ? (char)(value | 0x20) : value is '\'' or '`' ? FoldedQuote : value;
-        return value is '\u00b4' or '\u00ab' or '\u00bb' or (>= '\u2018' and <= '\u201f') or '\u2039' or '\u203a'
-            ? FoldedQuote
-            : char.ToLowerInvariant(value);
+        if (value is '\u00b4' or '\u00ab' or '\u00bb' or (>= '\u2018' and <= '\u201f') or '\u2039' or '\u203a') return FoldedQuote;
+        return value is (>= '\u2010' and <= '\u2015') or '\u2212' ? '-' : char.ToLowerInvariant(value);
     }
 
     /// <summary>Compiles literal template text with SPDX's whitespace- and quotation-insensitive comparison.</summary>

@@ -432,6 +432,51 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
+    [Arguments("\u2010")]
+    [Arguments("\u2011")]
+    [Arguments("\u2012")]
+    [Arguments("\u2013")]
+    [Arguments("\u2014")]
+    [Arguments("\u2015")]
+    [Arguments("\u2212")]
+    public async Task Match_DashVariant_IsEquivalentToAHyphen(string dash)
+    {
+        var matcher = new SpdxLicenseTextMatcher(
+            "test",
+            [new("Example", "a non-exclusive, royalty-free license <<var;name=\"v\";original=\"-\";match=\"-{1,2}\">> granted"), new("Other", $"another royalty{dash}free license")]);
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"a non{dash}exclusive, royalty-free license {dash}{dash} granted"), out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Example");
+        await Assert.That(matcher.TryMatch("another royalty-free license"u8, out licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Other");
+    }
+
+    [Test]
+    [Arguments("a non exclusive, royalty-free license - granted")]
+    [Arguments("a non/exclusive, royalty-free license - granted")]
+    [Arguments("a non\u2013\u2013exclusive, royalty-free license - granted")]
+    [Arguments("a non-exclusive, royalty-free license \u2013\u2013\u2013 granted")]
+    [Arguments("a non\u00adexclusive, royalty-free license - granted")]
+    public async Task Match_OtherCharacterInPlaceOfADash_ResolvesNothing(string document)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", "a non-exclusive, royalty-free license <<var;name=\"v\";original=\"-\";match=\"-{1,2}\">> granted")]);
+
+        await Assert.That(matcher.TryMatch("a non-exclusive, royalty-free license - granted"u8, out _)).IsTrue();
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document), out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task Match_BundledSleepycatWrittenWithEnDashes_DoesNotResolveAnotherLicense()
+    {
+        var template = ReadBundledTemplates().Single(template => template.LicenseId == "Sleepycat");
+        var text = Encoding.UTF8.GetBytes(RenderTemplate(template.Template, keepOptional: true, static () => false).Replace('-', '\u2013'));
+
+        // The text still matches its own template, so the other template that matches it cannot resolve it alone.
+        await Assert.That(new SpdxLicenseTextMatcher("test", [template]).TryMatch(text, out _)).IsTrue();
+        await Assert.That(CreateBundledMatcher().TryMatch(text, out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("[ab]{0,6000}", 6000, "", true)]
     [Arguments("[ab]{0,6000}", 6001, "", false)]
     [Arguments("(?:a|b){0,9000}", 4200, "", true)]
@@ -476,8 +521,8 @@ public sealed class SpdxLicenseTextMatcherTests
         var differences = new List<string>();
         for (var value = 0; value <= char.MaxValue; value++)
         {
-            // Quotation marks are equivalent to each other here by design, unlike in .NET.
-            if (char.IsSurrogate((char)value) || "'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a".Contains((char)value)) continue;
+            // Quotation marks, and dashes, are equivalent to each other here by design, unlike in .NET.
+            if (char.IsSurrogate((char)value) || "'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a-\u2010\u2011\u2012\u2013\u2014\u2015\u2212".Contains((char)value)) continue;
             var text = ((char)value).ToString();
             if (MatchesVariable(matcher, text) != reference.IsMatch(text)) differences.Add($"U+{value:X4}");
         }
@@ -555,8 +600,8 @@ public sealed class SpdxLicenseTextMatcherTests
         var differences = new List<string>();
         for (var value = 0; value <= char.MaxValue; value++)
         {
-            // Quotation marks are equivalent to each other here by design, unlike in .NET.
-            if (char.IsSurrogate((char)value) || "'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a".Contains((char)value)) continue;
+            // Quotation marks, and dashes, are equivalent to each other here by design, unlike in .NET.
+            if (char.IsSurrogate((char)value) || "'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a-\u2010\u2011\u2012\u2013\u2014\u2015\u2212".Contains((char)value)) continue;
             var text = ((char)value).ToString();
             foreach (var expression in (string[])[$"\\{text}", $"[\\{text}]"])
             {

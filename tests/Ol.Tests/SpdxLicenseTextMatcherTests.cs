@@ -417,6 +417,9 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("[\u212a-\u212b]")]
     [Arguments("[\u00c0-\u024f]")]
     [Arguments("[\u0370-\u03ff]")]
+    [Arguments("[m-za-nc-ecc]")]
+    [Arguments("[^m-za-nc-ecc]")]
+    [Arguments("[\\da-f0-5\\d]")]
     public async Task Match_SingleCharacterExpression_AgreesWithRegexForEveryCharacter(string expression)
     {
         var matcher = CreateDelimitedMatcher(expression);
@@ -561,6 +564,116 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
+    public async Task Match_WordThatMayJoinAVariable_KeepsEveryMatchingCandidate()
+    {
+        // "Kitex" satisfies both templates, because the whitespace between "Kite" and the variable is optional.
+        var matcher = new SpdxLicenseTextMatcher(
+            "test",
+            [new("A", "Kite <<var;name=\"v\";original=\"\";match=\"x\">> 'foo'"), new("B", "Kitex 'foo'")]);
+
+        await Assert.That(matcher.TryMatch("Kitex \u201cfoo\u201d"u8, out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("   1. Redistributions")]
+    [Arguments("   1.Redistributions")]
+    [Arguments("   1Redistributions")]
+    public async Task Match_BundledBsd1ClauseWithBulletJoinedToTheNextWord_ResolvesBsd1Clause(string bullet)
+    {
+        var text = $"""
+            Copyright (c) 2026 Example All rights reserved.
+            Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+            {bullet} of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+            THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS “AS IS” AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS AND CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+            """;
+
+        await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("BSD-1-Clause");
+    }
+
+    [Test]
+    public async Task Match_EveryBundledTemplate_IsSelectedWheneverItMatches()
+    {
+        var differences = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var matched = 0;
+        Parallel.ForEach(ReadBundledTemplates(), template =>
+        {
+            var matcher = new SpdxLicenseTextMatcher("test", [template]);
+            var program = SpdxLicenseTemplateProgram.Compile(template.Template);
+            var random = new Random(template.LicenseId.Length);
+            for (var variant = 0; variant < 8; variant++)
+            {
+                // Variants keep or drop optional text, and keep, drop, or randomly drop the whitespace beside rules.
+                var document = RenderTemplate(template.Template, keepOptional: (variant & 1) == 0, (variant >> 1) switch
+                {
+                    0 => static () => false,
+                    1 => static () => true,
+                    _ => () => random.Next(2) == 0,
+                });
+                if (variant >= 4) document = document.Replace('"', '\u201c').Replace('\'', '\u2019');
+                var folded = new char[document.Length];
+                SpdxLicenseTemplateProgram.Fold(document, folded);
+                var expected = program.IsMatch(folded, long.MaxValue, out _, out _);
+                if (expected) Interlocked.Increment(ref matched);
+                if (matcher.TryMatch(Encoding.UTF8.GetBytes(document), out _) != expected) differences.Add($"{template.LicenseId}#{variant}");
+            }
+        });
+
+        await Assert.That(string.Join(' ', differences.Order().Take(20))).IsEqualTo("");
+        await Assert.That(matched).IsGreaterThan(3000);
+    }
+
+    private static List<SpdxLicenseTextTemplate> ReadBundledTemplates()
+    {
+        using var stream = typeof(SpdxLicenseTextCorpus).Assembly.GetManifestResourceStream(SpdxLicenseTextCorpus.EmbeddedResourceName)!;
+        using var brotli = new BrotliStream(stream, CompressionMode.Decompress);
+        using var reader = new BinaryReader(brotli, Encoding.UTF8);
+        reader.ReadInt32();
+        if (reader.ReadInt32() == 2) reader.ReadInt32();
+        ReadText();
+        var templates = new List<SpdxLicenseTextTemplate>();
+        for (var count = reader.ReadInt32(); count > 0; count--)
+        {
+            var licenseId = ReadText();
+            templates.Add(new SpdxLicenseTextTemplate(licenseId, ReadText()));
+        }
+
+        return templates;
+
+        string ReadText() => Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
+    }
+
+    /// <summary>Writes a document from a template, using each variable's original text.</summary>
+    private static string RenderTemplate(string template, bool keepOptional, Func<bool> dropWhitespaceBesideRule)
+    {
+        var document = new StringBuilder();
+        var depth = 0;
+        var position = 0;
+        foreach (Match rule in Regex.Matches(template, "<<(.*?)>>", RegexOptions.Singleline))
+        {
+            AppendLiteral(rule.Index, followsRule: position != 0, precedesRule: true);
+            position = rule.Index + rule.Length;
+            var body = rule.Groups[1].Value.Trim();
+            if (body == "beginOptional") depth++;
+            else if (body == "endOptional") depth--;
+            else if (depth == 0 || keepOptional) document.Append(Regex.Match(body, "original=\"((?:\\\\.|[^\"\\\\])*)\"", RegexOptions.Singleline).Groups[1].Value);
+        }
+
+        AppendLiteral(template.Length, followsRule: position != 0, precedesRule: false);
+        return document.ToString();
+
+        void AppendLiteral(int end, bool followsRule, bool precedesRule)
+        {
+            if (depth != 0 && !keepOptional) return;
+            var literal = template.AsSpan(position, end - position);
+            if (followsRule && dropWhitespaceBesideRule()) literal = literal.TrimStart();
+            if (precedesRule && dropWhitespaceBesideRule()) literal = literal.TrimEnd();
+            document.Append(literal);
+        }
+    }
+
+    [Test]
     public async Task Match_AnchorSelectedCandidates_AgreeWithMatchingEveryTemplate()
     {
         string[] words = ["kite", "\u212aelvin", "\u00e5ngstr\u00f6m", "software", "license", "'quoted'", "notice", "terms", "(c)", "licensor's"];
@@ -578,18 +691,20 @@ public sealed class SpdxLicenseTextMatcherTests
                 for (var part = random.Next(2, 5); part > 0; part--)
                 {
                     var word = words[random.Next(words.Length)];
+                    // Whitespace next to a rule is optional, so templates and documents both vary it.
+                    var gap = random.Next(4) == 0 ? "" : " ";
                     switch (random.Next(6))
                     {
                         case 0:
-                            template.Append("<<var;name=\"v\";original=\"\";match=\".+\">> ");
+                            template.Append("<<var;name=\"v\";original=\"\";match=\".+\">>").Append(gap);
                             document.Append(word).Append(' ');
                             break;
                         case 1:
-                            template.Append("<<beginOptional>>").Append(word).Append(" <<endOptional>>");
+                            template.Append("<<beginOptional>>").Append(word).Append(gap).Append("<<endOptional>>");
                             if (random.Next(2) == 0) document.Append(word).Append(' ');
                             break;
                         default:
-                            template.Append(word).Append(' ');
+                            template.Append(word).Append(gap);
                             document.Append(word).Append(' ');
                             break;
                     }
@@ -605,10 +720,11 @@ public sealed class SpdxLicenseTextMatcherTests
             {
                 var document = string.Concat(original.Select(value => value switch
                 {
-                    'k' or '\u212a' => "kK\u212a"[random.Next(3)],
-                    '\u00e5' => "\u00e5\u00c5\u212b"[random.Next(3)],
-                    '\'' => "'\"`\u2019\u201c"[random.Next(5)],
-                    _ => random.Next(2) == 0 ? char.ToUpperInvariant(value) : value,
+                    ' ' => random.Next(4) == 0 ? "" : " ",
+                    'k' or '\u212a' => "kK\u212a"[random.Next(3)].ToString(),
+                    '\u00e5' => "\u00e5\u00c5\u212b"[random.Next(3)].ToString(),
+                    '\'' => "'\"`\u2019\u201c"[random.Next(5)].ToString(),
+                    _ => (random.Next(2) == 0 ? char.ToUpperInvariant(value) : value).ToString(),
                 }));
                 var folded = new char[document.Length];
                 SpdxLicenseTemplateProgram.Fold(document, folded);

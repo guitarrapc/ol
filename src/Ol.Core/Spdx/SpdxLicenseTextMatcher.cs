@@ -282,7 +282,7 @@ public sealed class SpdxLicenseTextMatcher
             // Anchors are folded like the document, so the index never drops a template the match would accept.
             for (var index = 0; index <= foldedText.Length; index++)
             {
-                if (index < foldedText.Length && char.IsLetterOrDigit(foldedText[index])) continue;
+                if (index < foldedText.Length && SpdxLicenseTemplateProgram.IsWordPart(foldedText[index])) continue;
                 var word = foldedText[wordStart..index];
                 if (word.Length >= 4 && lookup.TryGetValue(word, out var candidateIndexes))
                 {
@@ -397,65 +397,8 @@ public sealed class SpdxLicenseTextMatcher
 
     private static RequiredAnchors FindRequiredAnchors(ReadOnlySpan<char> template)
     {
-        var position = 0;
-        var optionalDepth = 0;
-        var bestStart = 0;
-        var bestLength = 0;
-        var secondStart = 0;
-        var secondLength = 0;
-        while (position < template.Length)
-        {
-            var ruleStart = template[position..].IndexOf("<<", StringComparison.Ordinal);
-            if (ruleStart < 0)
-            {
-                if (optionalDepth == 0) ConsiderAnchors(template, position, template.Length - position, ref bestStart, ref bestLength, ref secondStart, ref secondLength);
-                break;
-            }
-            ruleStart += position;
-
-            if (optionalDepth == 0) ConsiderAnchors(template, position, ruleStart - position, ref bestStart, ref bestLength, ref secondStart, ref secondLength);
-            if (ruleStart + 2 < template.Length && template[ruleStart + 2] == '<')
-            {
-                position = ruleStart + 1;
-                continue;
-            }
-
-            var ruleEnd = template[(ruleStart + 2)..].IndexOf(">>", StringComparison.Ordinal);
-            if (ruleEnd < 0) throw new ArgumentException("SPDX license template contains an unterminated rule.", nameof(template));
-            ruleEnd += ruleStart + 2;
-            var rule = template.Slice(ruleStart + 2, ruleEnd - ruleStart - 2).Trim();
-            if (rule.SequenceEqual("beginOptional".AsSpan()))
-            {
-                if (++optionalDepth > SpdxLicenseTemplateProgram.MaximumNestingDepth) throw new ArgumentException("SPDX license template nests optional rules too deeply.", nameof(template));
-            }
-            else if (rule.SequenceEqual("endOptional".AsSpan()))
-            {
-                if (optionalDepth == 0) throw new ArgumentException("SPDX license template closes an optional rule that was not opened.", nameof(template));
-                optionalDepth--;
-            }
-            else if (rule.StartsWith("var;".AsSpan(), StringComparison.Ordinal))
-            {
-                SpdxLicenseTemplateProgram.ValidateVariable(rule);
-            }
-            else
-            {
-                throw new ArgumentException("SPDX license template contains an unsupported rule.", nameof(template));
-            }
-
-            position = ruleEnd + 2;
-        }
-
-        if (optionalDepth != 0) throw new ArgumentException("SPDX license template contains an unclosed optional rule.", nameof(template));
-        return new RequiredAnchors(
-            bestLength >= 4 ? FoldAnchor(template.Slice(bestStart, bestLength)) : string.Empty,
-            secondLength >= 4 ? FoldAnchor(template.Slice(secondStart, secondLength)) : string.Empty);
-    }
-
-    private static string FoldAnchor(ReadOnlySpan<char> word)
-    {
-        var folded = new char[word.Length];
-        SpdxLicenseTemplateProgram.Fold(word, folded);
-        return new string(folded);
+        SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary);
+        return new RequiredAnchors(primary, secondary);
     }
 
     private static RequiredAnchors FindRequiredAnchorsUtf8(ReadOnlySpan<byte> template)
@@ -512,48 +455,6 @@ public sealed class SpdxLicenseTextMatcher
         {
             ArrayPool<char>.Shared.Return(rented);
         }
-    }
-
-    private static void ConsiderAnchors(
-        ReadOnlySpan<char> template,
-        int start,
-        int length,
-        ref int bestStart,
-        ref int bestLength,
-        ref int secondStart,
-        ref int secondLength)
-    {
-        var end = start + length;
-        var wordStart = start;
-        for (var index = start; index <= end; index++)
-        {
-            if (index < end && char.IsLetterOrDigit(SpdxLicenseTemplateProgram.Fold(template[index]))) continue;
-            var wordLength = index - wordStart;
-            var hasStableLeftBoundary = wordStart > start || start == 0;
-            var hasStableRightBoundary = index < end || end == template.Length;
-            if (!hasStableLeftBoundary || !hasStableRightBoundary)
-            {
-                wordStart = index + 1;
-                continue;
-            }
-
-            if (wordLength > bestLength)
-            {
-                secondStart = bestStart;
-                secondLength = bestLength;
-                bestStart = wordStart;
-                bestLength = wordLength;
-            }
-            else if (wordLength > secondLength
-                && !template.Slice(wordStart, wordLength).Equals(template.Slice(bestStart, bestLength), StringComparison.OrdinalIgnoreCase))
-            {
-                secondStart = wordStart;
-                secondLength = wordLength;
-            }
-
-            wordStart = index + 1;
-        }
-
     }
 
     private readonly record struct RequiredAnchors(string Primary, string Secondary);

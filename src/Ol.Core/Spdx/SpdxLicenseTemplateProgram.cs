@@ -20,6 +20,9 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <summary>The folded character every quotation mark compares as.</summary>
     private const char FoldedQuote = '"';
 
+    // Reading every bundled template at startup classifies each character once, so ASCII is a table lookup.
+    private static readonly CharacterKind[] AsciiKinds = CreateAsciiKinds();
+
     private readonly string literals;
     private readonly Node root;
 
@@ -35,58 +38,117 @@ internal sealed class SpdxLicenseTemplateProgram
         var literals = new StringBuilder(template.Length);
         var scopes = new Stack<List<Node>>();
         var nodes = new List<Node> { Node.Run(CharacterClass.Whitespace, 0) };
-        var position = 0;
-        while (position < template.Length)
+        var reader = new TemplateReader(template);
+        while (reader.Read())
         {
-            var ruleStart = template[position..].IndexOf("<<", StringComparison.Ordinal);
-            if (ruleStart < 0)
+            switch (reader.Kind)
             {
-                AddLiteral(nodes, literals, template[position..]);
-                break;
+                case PartKind.Literal:
+                    AddLiteral(nodes, literals, reader.Text);
+                    break;
+                case PartKind.BeginOptional:
+                    scopes.Push(nodes);
+                    nodes = [];
+                    break;
+                case PartKind.EndOptional:
+                    var optional = Node.Repeat(Node.Sequence([.. nodes]), 0, 1);
+                    nodes = scopes.Pop();
+                    nodes.Add(optional);
+                    break;
+                default:
+                    nodes.Add(ParseExpression(ReadVariableMatch(reader.Text), literals));
+                    break;
             }
-            ruleStart += position;
-
-            AddLiteral(nodes, literals, template.Slice(position, ruleStart - position));
-            if (ruleStart + 2 < template.Length && template[ruleStart + 2] == '<')
-            {
-                AddLiteral(nodes, literals, "<");
-                position = ruleStart + 1;
-                continue;
-            }
-
-            var ruleEnd = template[(ruleStart + 2)..].IndexOf(">>", StringComparison.Ordinal);
-            if (ruleEnd < 0) throw new ArgumentException("SPDX license template contains an unterminated rule.", nameof(template));
-            ruleEnd += ruleStart + 2;
-
-            var rule = template.Slice(ruleStart + 2, ruleEnd - ruleStart - 2).Trim();
-            if (rule.SequenceEqual("beginOptional"))
-            {
-                if (scopes.Count >= MaximumNestingDepth) throw new ArgumentException("SPDX license template nests optional rules too deeply.", nameof(template));
-                scopes.Push(nodes);
-                nodes = [];
-            }
-            else if (rule.SequenceEqual("endOptional"))
-            {
-                if (scopes.Count == 0) throw new ArgumentException("SPDX license template closes an optional rule that was not opened.", nameof(template));
-                var optional = Node.Repeat(Node.Sequence([.. nodes]), 0, 1);
-                nodes = scopes.Pop();
-                nodes.Add(optional);
-            }
-            else if (rule.StartsWith("var;", StringComparison.Ordinal))
-            {
-                nodes.Add(ParseExpression(ReadVariableMatch(rule), literals));
-            }
-            else
-            {
-                throw new ArgumentException("SPDX license template contains an unsupported rule.", nameof(template));
-            }
-
-            position = ruleEnd + 2;
         }
 
-        if (scopes.Count != 0) throw new ArgumentException("SPDX license template contains an unclosed optional rule.", nameof(template));
         nodes.Add(Node.Run(CharacterClass.Whitespace, 0));
         return new SpdxLicenseTemplateProgram(literals.ToString(), Node.Sequence([.. nodes]));
+    }
+
+    /// <summary>Validates a template and finds the two longest words every matching document contains as whole words.</summary>
+    /// <remarks>
+    /// A caller may skip a template whose word is absent from a document. That is sound only because this
+    /// method reads the template through the same reader and tokenizer as <see cref="Compile"/>: a word
+    /// qualifies when the compiled program requires its characters and requires a non-word character, or
+    /// an edge of the document, on both sides. Whitespace beside a rule is optional, so a word there can
+    /// join the text of a variable or of an optional rule and does not qualify.
+    /// </remarks>
+    /// <param name="template">The template.</param>
+    /// <param name="longest">The longest such word, folded, or an empty string when none has four characters.</param>
+    /// <param name="second">The longest such word that differs from <paramref name="longest"/>, folded, or an empty string.</param>
+    /// <exception cref="ArgumentException">The template is malformed or uses unsupported syntax.</exception>
+    public static void FindRequiredWords(ReadOnlySpan<char> template, out string longest, out string second)
+    {
+        ReadOnlySpan<char> best = default;
+        ReadOnlySpan<char> runnerUp = default;
+        var reader = new TemplateReader(template);
+        while (reader.Read())
+        {
+            if (reader.Kind == PartKind.Variable) ValidateVariable(reader.Text);
+            else if (reader.Kind == PartKind.Literal && reader.OptionalDepth == 0) ConsiderWords(reader.Text, reader.StartsTemplate, reader.EndsTemplate, ref best, ref runnerUp);
+        }
+
+        longest = best.Length >= 4 ? FoldToString(best) : string.Empty;
+        second = runnerUp.Length >= 4 ? FoldToString(runnerUp) : string.Empty;
+    }
+
+    private static void ConsiderWords(ReadOnlySpan<char> literal, bool startsTemplate, bool endsTemplate, ref ReadOnlySpan<char> best, ref ReadOnlySpan<char> runnerUp)
+    {
+        var tokens = new LiteralTokenizer(literal);
+        // A word is no longer than its token, so only a token longer than the words already found is examined.
+        while (tokens.ReadText(Math.Max(4, runnerUp.Length + 1)))
+        {
+            var text = literal.Slice(tokens.Start, tokens.Length);
+            var boundedBefore = startsTemplate || tokens.HasRequiredBefore;
+            var boundedAfter = endsTemplate || tokens.HasRequiredAfter;
+            var wordStart = 0;
+            for (var index = 0; index <= text.Length; index++)
+            {
+                if (index < text.Length && IsWordPart(text[index])) continue;
+                var word = text[wordStart..index];
+                // Inside the token the neighbors are required characters that are not part of a word.
+                if ((wordStart > 0 || boundedBefore) && (index < text.Length || boundedAfter))
+                {
+                    if (word.Length > best.Length)
+                    {
+                        runnerUp = best;
+                        best = word;
+                    }
+                    else if (word.Length > runnerUp.Length && !word.Equals(best, StringComparison.OrdinalIgnoreCase))
+                    {
+                        runnerUp = word;
+                    }
+                }
+
+                wordStart = index + 1;
+            }
+        }
+    }
+
+    /// <summary>Tests whether a character continues a word of the folded document.</summary>
+    public static bool IsWordPart(char value) => Classify(value) == CharacterKind.Word;
+
+    /// <summary>Classifies one character of a template literal or of a document, folded or not.</summary>
+    private static CharacterKind Classify(char value) => value < 128 ? AsciiKinds[value] : ClassifyUncached(value);
+
+    private static CharacterKind ClassifyUncached(char value)
+        => char.IsWhiteSpace(value) ? CharacterKind.Whitespace
+            : Fold(value) == FoldedQuote ? CharacterKind.Quotation
+            : char.IsLetterOrDigit(Fold(value)) ? CharacterKind.Word
+            : CharacterKind.Other;
+
+    private static CharacterKind[] CreateAsciiKinds()
+    {
+        var kinds = new CharacterKind[128];
+        for (var value = 0; value < kinds.Length; value++) kinds[value] = ClassifyUncached((char)value);
+        return kinds;
+    }
+
+    private static string FoldToString(ReadOnlySpan<char> text)
+    {
+        var folded = new char[text.Length];
+        Fold(text, folded);
+        return new string(folded);
     }
 
     /// <summary>Validates one variable rule without retaining its compiled form.</summary>
@@ -132,39 +194,25 @@ internal sealed class SpdxLicenseTemplateProgram
     }
 
     /// <summary>Compiles literal template text with SPDX's whitespace- and quotation-insensitive comparison.</summary>
-    /// <remarks>A run of quotation marks is one mark, because <c>``AS IS''</c> spells the same quotation as <c>"AS IS"</c>.</remarks>
     private static void AddLiteral(List<Node> nodes, StringBuilder literals, ReadOnlySpan<char> literal)
     {
-        var index = 0;
-        while (index < literal.Length)
+        var tokens = new LiteralTokenizer(literal);
+        while (tokens.Read())
         {
-            var start = index;
-            if (char.IsWhiteSpace(literal[index]))
+            switch (tokens.Kind)
             {
-                while (index < literal.Length && char.IsWhiteSpace(literal[index])) index++;
-                var separatesWords = start > 0
-                    && index < literal.Length
-                    && char.IsLetterOrDigit(literal[start - 1])
-                    && char.IsLetterOrDigit(literal[index]);
-                nodes.Add(Node.Run(CharacterClass.Whitespace, separatesWords ? 1 : 0));
-                continue;
+                case TokenKind.Whitespace:
+                    nodes.Add(Node.Run(CharacterClass.Whitespace, tokens.Required ? 1 : 0));
+                    break;
+                case TokenKind.Quotation:
+                    nodes.Add(Node.Run(CharacterClass.Quotation, 1));
+                    break;
+                default:
+                    var offset = literals.Length;
+                    foreach (var value in literal.Slice(tokens.Start, tokens.Length)) literals.Append(Fold(value));
+                    nodes.Add(Node.Text(offset, tokens.Length));
+                    break;
             }
-
-            if (Fold(literal[index]) == FoldedQuote)
-            {
-                while (index < literal.Length && Fold(literal[index]) == FoldedQuote) index++;
-                nodes.Add(Node.Run(CharacterClass.Quotation, 1));
-                continue;
-            }
-
-            var offset = literals.Length;
-            while (index < literal.Length && !char.IsWhiteSpace(literal[index]) && Fold(literal[index]) != FoldedQuote)
-            {
-                literals.Append(Fold(literal[index]));
-                index++;
-            }
-
-            nodes.Add(Node.Text(offset, index - start));
         }
     }
 
@@ -324,7 +372,6 @@ internal sealed class SpdxLicenseTemplateProgram
             // .NET never starts a range at an escaped hyphen.
             if ((escaped && low == '-') || position + 1 >= expression.Length || expression[position] != '-' || expression[position + 1] == ']')
             {
-                low = Fold(low);
                 ranges.Add(new CharacterRange(low, low, '\0'));
                 continue;
             }
@@ -332,23 +379,7 @@ internal sealed class SpdxLicenseTemplateProgram
             position++;
             var high = expression[position++];
             if (high == '[' || (high == '\\' && !TryReadEscape(expression, ref position, out high, out _)) || high < low) throw UnsupportedExpression();
-            AddFoldedRange(ranges, low, high);
-        }
-    }
-
-    /// <summary>Adds what every character of a range folds to, so that a range and its characters written singly compare alike.</summary>
-    private static void AddFoldedRange(List<CharacterRange> ranges, char low, char high)
-    {
-        // An ASCII character folds to an ASCII character.
-        Span<bool> folded = high < 128 ? stackalloc bool[128] : new bool[char.MaxValue + 1];
-        folded.Clear();
-        for (var value = (int)low; value <= high; value++) folded[Fold((char)value)] = true;
-        for (var value = 0; value < folded.Length; value++)
-        {
-            if (!folded[value]) continue;
-            var start = value;
-            while (value + 1 < folded.Length && folded[value + 1]) value++;
-            ranges.Add(new CharacterRange((char)start, (char)value, '\0'));
+            ranges.Add(new CharacterRange(low, high, '\0'));
         }
     }
 
@@ -445,31 +476,296 @@ internal sealed class SpdxLicenseTemplateProgram
         public static Node Repeat(Node child, int minimum, int maximum) => new(NodeKind.Repeat, minimum, maximum, null, [child]);
     }
 
-    /// <summary>An inclusive character range, or a <c>\s</c>-style category when <c>Category</c> is set.</summary>
+    private enum PartKind : byte
+    {
+        Literal,
+        BeginOptional,
+        EndOptional,
+        Variable,
+    }
+
+    /// <summary>Reads a template as literal text and rules.</summary>
+    /// <remarks>Compiling and anchor selection both read through this type, so they cannot divide a template differently.</remarks>
+    private ref struct TemplateReader(ReadOnlySpan<char> template)
+    {
+        private readonly ReadOnlySpan<char> template = template;
+        private int position;
+
+        public PartKind Kind { get; private set; }
+
+        /// <summary>Gets the literal text, or the body of a variable rule.</summary>
+        public ReadOnlySpan<char> Text { get; private set; }
+
+        /// <summary>Gets the number of optional rules open around the current part.</summary>
+        public int OptionalDepth { get; private set; }
+
+        /// <summary>Gets whether the current literal begins the template.</summary>
+        public bool StartsTemplate { get; private set; }
+
+        /// <summary>Gets whether the current literal ends the template.</summary>
+        public bool EndsTemplate { get; private set; }
+
+        public bool Read()
+        {
+            if (position >= template.Length)
+            {
+                if (OptionalDepth != 0) throw new ArgumentException("SPDX license template contains an unclosed optional rule.");
+                return false;
+            }
+
+            var ruleStart = template[position..].IndexOf("<<", StringComparison.Ordinal);
+            // "<<<" is a literal "<" followed by a rule.
+            var literalLength = ruleStart < 0 ? template.Length - position
+                : ruleStart != 0 ? ruleStart
+                : position + 2 < template.Length && template[position + 2] == '<' ? 1 : 0;
+            if (literalLength != 0)
+            {
+                Kind = PartKind.Literal;
+                Text = template.Slice(position, literalLength);
+                StartsTemplate = position == 0;
+                position += literalLength;
+                EndsTemplate = position == template.Length;
+                return true;
+            }
+
+            var ruleLength = template[(position + 2)..].IndexOf(">>", StringComparison.Ordinal);
+            if (ruleLength < 0) throw new ArgumentException("SPDX license template contains an unterminated rule.");
+            var rule = template.Slice(position + 2, ruleLength).Trim();
+            position += ruleLength + 4;
+            if (rule.SequenceEqual("beginOptional"))
+            {
+                if (OptionalDepth >= MaximumNestingDepth) throw new ArgumentException("SPDX license template nests optional rules too deeply.");
+                Kind = PartKind.BeginOptional;
+                OptionalDepth++;
+            }
+            else if (rule.SequenceEqual("endOptional"))
+            {
+                if (OptionalDepth == 0) throw new ArgumentException("SPDX license template closes an optional rule that was not opened.");
+                Kind = PartKind.EndOptional;
+                OptionalDepth--;
+            }
+            else if (rule.StartsWith("var;", StringComparison.Ordinal))
+            {
+                Kind = PartKind.Variable;
+                Text = rule;
+            }
+            else
+            {
+                throw new ArgumentException("SPDX license template contains an unsupported rule.");
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>What one character is to a literal: the first two kinds form text, and a word is a run of the first.</summary>
+    private enum CharacterKind : byte
+    {
+        Word,
+        Other,
+        Whitespace,
+        Quotation,
+    }
+
+    private enum TokenKind : byte
+    {
+        /// <summary>Characters a document must reproduce exactly, after folding.</summary>
+        Text,
+        Whitespace,
+
+        /// <summary>One or more quotation marks, which a document may write with any marks.</summary>
+        Quotation,
+    }
+
+    /// <summary>Divides literal template text into the units a document is compared with.</summary>
+    private ref struct LiteralTokenizer(ReadOnlySpan<char> literal)
+    {
+        private readonly ReadOnlySpan<char> literal = literal;
+        private int index;
+
+        public TokenKind Kind { get; private set; }
+        public int Start { get; private set; }
+        public int Length { get; private set; }
+
+        /// <summary>Gets whether a matching document has at least one character for this token.</summary>
+        /// <remarks>Only whitespace that does not separate two words of the same literal is optional.</remarks>
+        public bool Required { get; private set; }
+
+        /// <summary>Gets whether a required token precedes the current one.</summary>
+        /// <remarks>Text and quotation marks are always required, so this is any character that is not whitespace.</remarks>
+        public readonly bool HasRequiredBefore
+        {
+            get
+            {
+                var previous = Start - 1;
+                while (previous >= 0 && Classify(literal[previous]) == CharacterKind.Whitespace) previous--;
+                return previous >= 0;
+            }
+        }
+
+        /// <summary>Gets whether a required token follows the current one.</summary>
+        public readonly bool HasRequiredAfter
+        {
+            get
+            {
+                var next = index;
+                while (next < literal.Length && Classify(literal[next]) == CharacterKind.Whitespace) next++;
+                return next < literal.Length;
+            }
+        }
+
+        /// <summary>Advances to the next text token of at least <paramref name="minimumLength"/> characters.</summary>
+        /// <remarks>
+        /// Reads the same tokens as <see cref="Read"/>, without reporting the ones it passes. A token that
+        /// long has no whitespace or quotation mark in its first characters, so the search looks for one
+        /// from the end of that window and restarts after it, which skips most of a literal unread.
+        /// </remarks>
+        public bool ReadText(int minimumLength)
+        {
+            var text = literal;
+            var position = index;
+            while (position <= text.Length - minimumLength)
+            {
+                var probe = position + minimumLength - 1;
+                while (probe >= position && Classify(text[probe]) <= CharacterKind.Other) probe--;
+                if (probe >= position)
+                {
+                    position = probe + 1;
+                    continue;
+                }
+
+                var end = position + minimumLength;
+                while (end < text.Length && Classify(text[end]) <= CharacterKind.Other) end++;
+                index = end;
+                Kind = TokenKind.Text;
+                Start = position;
+                Length = end - position;
+                Required = true;
+                return true;
+            }
+
+            index = text.Length;
+            return false;
+        }
+
+        public bool Read()
+        {
+            if (index >= literal.Length) return false;
+            Start = index;
+            var kind = Classify(literal[index++]);
+            Required = true;
+            if (kind == CharacterKind.Whitespace)
+            {
+                while (index < literal.Length && Classify(literal[index]) == CharacterKind.Whitespace) index++;
+                Kind = TokenKind.Whitespace;
+                Required = Start > 0
+                    && index < literal.Length
+                    && Classify(literal[Start - 1]) == CharacterKind.Word
+                    && Classify(literal[index]) == CharacterKind.Word;
+            }
+            else if (kind == CharacterKind.Quotation)
+            {
+                while (index < literal.Length && Classify(literal[index]) == CharacterKind.Quotation) index++;
+                Kind = TokenKind.Quotation;
+            }
+            else
+            {
+                while (index < literal.Length && Classify(literal[index]) <= CharacterKind.Other) index++;
+                Kind = TokenKind.Text;
+            }
+
+            Length = index - Start;
+            return true;
+        }
+    }
+
+    /// <summary>One item of a character class as written: an inclusive range, or a <c>\s</c>-style category when <c>Category</c> is set.</summary>
     private readonly record struct CharacterRange(char Low, char High, char Category);
 
-    private sealed class CharacterClass(CharacterRange[] ranges, bool negated)
+    private sealed class CharacterClass
     {
         public static readonly CharacterClass Whitespace = new([new('\0', '\0', 's')], negated: false);
         public static readonly CharacterClass Quotation = new([new(FoldedQuote, FoldedQuote, '\0')], negated: false);
 
-        /// <summary>Tests one folded character; literal ranges hold folded characters too.</summary>
+        private readonly CharacterRange[] ranges;
+        private readonly string categories;
+        private readonly bool negated;
+
+        /// <summary>Folds the written items into ascending, disjoint ranges and distinct categories.</summary>
+        /// <remarks>
+        /// Single characters and ranges fold through the same code, and a test costs a binary search
+        /// however many items the template wrote.
+        /// </remarks>
+        public CharacterClass(CharacterRange[] items, bool negated)
+        {
+            this.negated = negated;
+            var written = new List<CharacterRange>(items.Length);
+            var distinct = string.Empty;
+            var highest = '\0';
+            foreach (var item in items)
+            {
+                if (item.Category != '\0')
+                {
+                    if (!distinct.Contains(item.Category)) distinct += item.Category;
+                    continue;
+                }
+
+                written.Add(item);
+                if (item.High > highest) highest = item.High;
+            }
+
+            categories = distinct;
+            written.Sort(static (left, right) => left.Low.CompareTo(right.Low));
+            // An ASCII character folds to an ASCII character, so only other classes need the whole alphabet.
+            var rented = highest < 128 ? null : ArrayPool<bool>.Shared.Rent(char.MaxValue + 1);
+            Span<bool> folded = rented is null ? stackalloc bool[128] : rented.AsSpan(0, char.MaxValue + 1);
+            folded.Clear();
+            // Skipping what an earlier item covered bounds this by the alphabet, however often an item repeats.
+            var next = 0;
+            foreach (var item in written)
+            {
+                for (var value = Math.Max(next, item.Low); value <= item.High; value++) folded[Fold((char)value)] = true;
+                next = Math.Max(next, item.High + 1);
+            }
+
+            var merged = new List<CharacterRange>();
+            for (var value = 0; value < folded.Length; value++)
+            {
+                if (!folded[value]) continue;
+                var start = value;
+                while (value + 1 < folded.Length && folded[value + 1]) value++;
+                merged.Add(new CharacterRange((char)start, (char)value, '\0'));
+            }
+
+            if (rented is not null) ArrayPool<bool>.Shared.Return(rented);
+            ranges = [.. merged];
+        }
+
+        /// <summary>Tests one folded character.</summary>
         public bool Contains(char folded)
         {
-            for (var index = 0; index < ranges.Length; index++)
+            foreach (var category in categories)
             {
-                var range = ranges[index];
-                var contained = range.Category switch
+                var contained = category switch
                 {
                     's' => char.IsWhiteSpace(folded),
                     'S' => !char.IsWhiteSpace(folded),
                     'd' => char.IsDigit(folded),
                     'D' => !char.IsDigit(folded),
                     'w' => IsWordCharacter(folded),
-                    'W' => !IsWordCharacter(folded),
-                    _ => folded >= range.Low && folded <= range.High,
+                    _ => !IsWordCharacter(folded),
                 };
                 if (contained) return !negated;
+            }
+
+            var low = 0;
+            var high = ranges.Length - 1;
+            while (low <= high)
+            {
+                var middle = (low + high) >>> 1;
+                if (folded < ranges[middle].Low) high = middle - 1;
+                else if (folded > ranges[middle].High) low = middle + 1;
+                else return !negated;
             }
 
             return negated;

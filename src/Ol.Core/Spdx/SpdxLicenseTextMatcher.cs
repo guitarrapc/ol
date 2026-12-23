@@ -86,7 +86,7 @@ public sealed class SpdxLicenseTextMatcher
         this.maximumTextBytes = maximumTextBytes;
         templateBytes = null;
         patterns = new TemplatePattern[templates.Length];
-        var anchorGroups = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        var anchorGroups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var licenseIds = new HashSet<string>(templates.Length, StringComparer.Ordinal);
         var unanchored = new List<int>();
         for (var i = 0; i < templates.Length; i++)
@@ -126,9 +126,9 @@ public sealed class SpdxLicenseTextMatcher
             }
         }
 
-        var frozenInput = new Dictionary<string, int[]>(anchorGroups.Count, StringComparer.OrdinalIgnoreCase);
+        var frozenInput = new Dictionary<string, int[]>(anchorGroups.Count, StringComparer.Ordinal);
         foreach (var pair in anchorGroups) frozenInput.Add(pair.Key, [.. pair.Value]);
-        anchoredPatterns = frozenInput.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        anchoredPatterns = frozenInput.ToFrozenDictionary(StringComparer.Ordinal);
         unanchoredPatternIndexes = [.. unanchored];
     }
 
@@ -148,7 +148,7 @@ public sealed class SpdxLicenseTextMatcher
         this.licenseIndex = licenseIndex;
         templateBytes = corpus.TemplateBytes;
         patterns = new TemplatePattern[corpus.Templates.Length];
-        var anchorGroups = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        var anchorGroups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var licenseIds = new HashSet<string>(corpus.Templates.Length, StringComparer.Ordinal);
         var unanchored = new List<int>();
         for (var i = 0; i < corpus.Templates.Length; i++)
@@ -188,9 +188,9 @@ public sealed class SpdxLicenseTextMatcher
             }
         }
 
-        var frozenInput = new Dictionary<string, int[]>(anchorGroups.Count, StringComparer.OrdinalIgnoreCase);
+        var frozenInput = new Dictionary<string, int[]>(anchorGroups.Count, StringComparer.Ordinal);
         foreach (var pair in anchorGroups) frozenInput.Add(pair.Key, [.. pair.Value]);
-        anchoredPatterns = frozenInput.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        anchoredPatterns = frozenInput.ToFrozenDictionary(StringComparer.Ordinal);
         unanchoredPatternIndexes = [.. unanchored];
     }
 
@@ -279,10 +279,11 @@ public sealed class SpdxLicenseTextMatcher
             SpdxLicenseTemplateProgram.Fold(text, foldedText);
             var lookup = anchoredPatterns.GetAlternateLookup<ReadOnlySpan<char>>();
             var wordStart = 0;
-            for (var index = 0; index <= text.Length; index++)
+            // Anchors are folded like the document, so the index never drops a template the match would accept.
+            for (var index = 0; index <= foldedText.Length; index++)
             {
-                if (index < text.Length && char.IsLetterOrDigit(text[index])) continue;
-                var word = text[wordStart..index];
+                if (index < foldedText.Length && char.IsLetterOrDigit(foldedText[index])) continue;
+                var word = foldedText[wordStart..index];
                 if (word.Length >= 4 && lookup.TryGetValue(word, out var candidateIndexes))
                 {
                     for (var candidateIndex = 0; candidateIndex < candidateIndexes.Length; candidateIndex++)
@@ -290,7 +291,7 @@ public sealed class SpdxLicenseTextMatcher
                         var patternIndex = candidateIndexes[candidateIndex];
                         if (visited[patternIndex]) continue;
                         visited[patternIndex] = true;
-                        if (!TryMatchPattern(patterns[patternIndex], text, foldedText, ref licenseId)) return false;
+                        if (!TryMatchPattern(patterns[patternIndex], foldedText, ref licenseId)) return false;
                     }
                 }
 
@@ -299,7 +300,7 @@ public sealed class SpdxLicenseTextMatcher
 
             for (var index = 0; index < unanchoredPatternIndexes.Length; index++)
             {
-                if (!TryMatchPattern(patterns[unanchoredPatternIndexes[index]], text, foldedText, ref licenseId)) return false;
+                if (!TryMatchPattern(patterns[unanchoredPatternIndexes[index]], foldedText, ref licenseId)) return false;
             }
 
             return true;
@@ -374,9 +375,9 @@ public sealed class SpdxLicenseTextMatcher
     /// <summary>Removes the sentence punctuation a URL can pick up when prose ends on it.</summary>
     private static ReadOnlySpan<char> TrimUrlBoundary(ReadOnlySpan<char> url) => url.TrimEnd('.').TrimEnd(':');
 
-    private bool TryMatchPattern(TemplatePattern pattern, ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ref string licenseId)
+    private bool TryMatchPattern(TemplatePattern pattern, ReadOnlySpan<char> foldedText, ref string licenseId)
     {
-        var matched = pattern.IsMatch(text, foldedText, templateBytes, out var exhausted);
+        var matched = pattern.IsMatch(foldedText, templateBytes, out var exhausted);
         if (exhausted)
         {
             licenseId = string.Empty;
@@ -425,7 +426,7 @@ public sealed class SpdxLicenseTextMatcher
             var rule = template.Slice(ruleStart + 2, ruleEnd - ruleStart - 2).Trim();
             if (rule.SequenceEqual("beginOptional".AsSpan()))
             {
-                optionalDepth++;
+                if (++optionalDepth > SpdxLicenseTemplateProgram.MaximumNestingDepth) throw new ArgumentException("SPDX license template nests optional rules too deeply.", nameof(template));
             }
             else if (rule.SequenceEqual("endOptional".AsSpan()))
             {
@@ -446,8 +447,15 @@ public sealed class SpdxLicenseTextMatcher
 
         if (optionalDepth != 0) throw new ArgumentException("SPDX license template contains an unclosed optional rule.", nameof(template));
         return new RequiredAnchors(
-            bestLength >= 4 ? new string(template.Slice(bestStart, bestLength)) : string.Empty,
-            secondLength >= 4 ? new string(template.Slice(secondStart, secondLength)) : string.Empty);
+            bestLength >= 4 ? FoldAnchor(template.Slice(bestStart, bestLength)) : string.Empty,
+            secondLength >= 4 ? FoldAnchor(template.Slice(secondStart, secondLength)) : string.Empty);
+    }
+
+    private static string FoldAnchor(ReadOnlySpan<char> word)
+    {
+        var folded = new char[word.Length];
+        SpdxLicenseTemplateProgram.Fold(word, folded);
+        return new string(folded);
     }
 
     private static RequiredAnchors FindRequiredAnchorsUtf8(ReadOnlySpan<byte> template)
@@ -519,7 +527,7 @@ public sealed class SpdxLicenseTextMatcher
         var wordStart = start;
         for (var index = start; index <= end; index++)
         {
-            if (index < end && char.IsLetterOrDigit(template[index])) continue;
+            if (index < end && char.IsLetterOrDigit(SpdxLicenseTemplateProgram.Fold(template[index]))) continue;
             var wordLength = index - wordStart;
             var hasStableLeftBoundary = wordStart > start || start == 0;
             var hasStableRightBoundary = index < end || end == template.Length;
@@ -578,10 +586,10 @@ public sealed class SpdxLicenseTextMatcher
         public string LicenseId { get; }
         public string Anchor { get; }
 
-        public bool IsMatch(ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, byte[]? templateBytes, out bool exhausted)
+        public bool IsMatch(ReadOnlySpan<char> foldedText, byte[]? templateBytes, out bool exhausted)
         {
             exhausted = false;
-            if (secondaryAnchor.Length != 0 && !text.Contains(secondaryAnchor, StringComparison.OrdinalIgnoreCase)) return false;
+            if (secondaryAnchor.Length != 0 && foldedText.IndexOf(secondaryAnchor) < 0) return false;
             var current = Volatile.Read(ref program);
             if (current is null)
             {

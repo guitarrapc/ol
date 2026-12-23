@@ -13,6 +13,10 @@ namespace Ol.Core.Spdx;
 /// </remarks>
 internal sealed class SpdxLicenseTemplateProgram
 {
+    /// <summary>The deepest nesting of optional rules, and of groups in one expression, a template may use.</summary>
+    /// <remarks>Compiling and matching recurse once per level, so unbounded nesting would overflow the stack.</remarks>
+    public const int MaximumNestingDepth = 64;
+
     /// <summary>The folded character every quotation mark compares as.</summary>
     private const char FoldedQuote = '"';
 
@@ -57,6 +61,7 @@ internal sealed class SpdxLicenseTemplateProgram
             var rule = template.Slice(ruleStart + 2, ruleEnd - ruleStart - 2).Trim();
             if (rule.SequenceEqual("beginOptional"))
             {
+                if (scopes.Count >= MaximumNestingDepth) throw new ArgumentException("SPDX license template nests optional rules too deeply.", nameof(template));
                 scopes.Push(nodes);
                 nodes = [];
             }
@@ -117,7 +122,8 @@ internal sealed class SpdxLicenseTemplateProgram
         return matched && !exhausted;
     }
 
-    private static char Fold(char value)
+    /// <summary>Folds one character as <see cref="Fold(ReadOnlySpan{char}, Span{char})"/> does.</summary>
+    public static char Fold(char value)
     {
         if (value < 128) return value is >= 'A' and <= 'Z' ? (char)(value | 0x20) : value is '\'' or '`' ? FoldedQuote : value;
         return value is '\u00b4' or '\u00ab' or '\u00bb' or (>= '\u2018' and <= '\u201f') or '\u2039' or '\u203a'
@@ -187,29 +193,29 @@ internal sealed class SpdxLicenseTemplateProgram
     private static Node ParseExpression(ReadOnlySpan<char> expression, StringBuilder literals)
     {
         var position = 0;
-        var node = ParseAlternation(expression, ref position, literals);
+        var node = ParseAlternation(expression, ref position, literals, 0);
         if (position != expression.Length) throw UnsupportedExpression();
         return node;
     }
 
-    private static Node ParseAlternation(ReadOnlySpan<char> expression, ref int position, StringBuilder literals)
+    private static Node ParseAlternation(ReadOnlySpan<char> expression, ref int position, StringBuilder literals, int depth)
     {
-        var branches = new List<Node> { ParseSequence(expression, ref position, literals) };
+        var branches = new List<Node> { ParseSequence(expression, ref position, literals, depth) };
         while (position < expression.Length && expression[position] == '|')
         {
             position++;
-            branches.Add(ParseSequence(expression, ref position, literals));
+            branches.Add(ParseSequence(expression, ref position, literals, depth));
         }
 
         return branches.Count == 1 ? branches[0] : Node.Alternation([.. branches]);
     }
 
-    private static Node ParseSequence(ReadOnlySpan<char> expression, ref int position, StringBuilder literals)
+    private static Node ParseSequence(ReadOnlySpan<char> expression, ref int position, StringBuilder literals, int depth)
     {
         var nodes = new List<Node>();
         while (position < expression.Length && expression[position] is not ('|' or ')'))
         {
-            var atom = ParseAtom(expression, ref position, literals);
+            var atom = ParseAtom(expression, ref position, literals, depth);
             if (TryReadQuantifier(expression, ref position, out var minimum, out var maximum))
             {
                 nodes.Add(atom.Kind switch
@@ -234,7 +240,7 @@ internal sealed class SpdxLicenseTemplateProgram
         return nodes.Count == 1 ? nodes[0] : Node.Sequence([.. nodes]);
     }
 
-    private static Node ParseAtom(ReadOnlySpan<char> expression, ref int position, StringBuilder literals)
+    private static Node ParseAtom(ReadOnlySpan<char> expression, ref int position, StringBuilder literals, int depth)
     {
         var value = expression[position++];
         switch (value)
@@ -250,7 +256,8 @@ internal sealed class SpdxLicenseTemplateProgram
                     position += 2;
                 }
 
-                var group = ParseAlternation(expression, ref position, literals);
+                if (depth >= MaximumNestingDepth) throw UnsupportedExpression();
+                var group = ParseAlternation(expression, ref position, literals, depth + 1);
                 if (position >= expression.Length || expression[position] != ')') throw UnsupportedExpression();
                 position++;
                 // A group stays one unit: a later literal must not merge into it, and an outer quantifier
@@ -287,7 +294,8 @@ internal sealed class SpdxLicenseTemplateProgram
             case 'v': value = '\v'; return true;
         }
 
-        if (char.IsLetterOrDigit(value)) throw UnsupportedExpression();
+        // .NET reserves an escaped word character, and the two joiners, for escapes it may define later.
+        if (IsWordCharacter(value) || value is '\u200c' or '\u200d') throw UnsupportedExpression();
         return true;
     }
 
@@ -398,6 +406,12 @@ internal sealed class SpdxLicenseTemplateProgram
         return index < expression.Length && expression[index] == '}' ? index + 1 : 0;
     }
 
+    /// <summary>Tests the Unicode categories .NET regular expressions define as <c>\w</c>.</summary>
+    private static bool IsWordCharacter(char value) => char.GetUnicodeCategory(value) is
+        UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter
+        or UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or UnicodeCategory.NonSpacingMark
+        or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation;
+
     private static ArgumentException UnsupportedExpression()
         => new("SPDX variable rule contains an unsupported match expression.");
 
@@ -460,12 +474,6 @@ internal sealed class SpdxLicenseTemplateProgram
 
             return negated;
         }
-
-        /// <summary>Tests the Unicode categories .NET regular expressions define as <c>\w</c>.</summary>
-        private static bool IsWordCharacter(char value) => char.GetUnicodeCategory(value) is
-            UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter
-            or UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or UnicodeCategory.NonSpacingMark
-            or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation;
     }
 
     /// <summary>An inclusive range of document positions.</summary>
@@ -540,20 +548,28 @@ internal sealed class SpdxLicenseTemplateProgram
         {
             var output = start + count;
             var written = 0;
+            // A probe of at most two characters is searched in linear time; the rest is compared and counted here.
+            var probe = literal[..Math.Min(2, literal.Length)];
             for (var index = 0; index < count && !Exhausted; index++)
             {
                 var range = ranges[start + index];
-                var limit = (int)Math.Min(text.Length, (long)range.End + literal.Length);
+                var last = (int)Math.Min(range.End, (long)text.Length - literal.Length);
                 var offset = range.Start;
-                Work += limit - offset;
-                while (offset + literal.Length <= limit)
+                // Every skipped and every compared character is counted, so overlapping candidates cannot hide work.
+                while (offset <= last && !Exhausted)
                 {
-                    var found = text[offset..limit].IndexOf(literal);
-                    if (found < 0) break;
-                    offset += found;
-                    Emit(output, ref written, offset + literal.Length, offset + literal.Length);
+                    var skipped = text[offset..(last + probe.Length)].IndexOf(probe);
+                    if (skipped < 0)
+                    {
+                        Work += last + 1 - offset;
+                        break;
+                    }
+
+                    offset += skipped;
+                    var common = text.Slice(offset, literal.Length).CommonPrefixLength(literal);
+                    Work += skipped + common + 1;
+                    if (common == literal.Length) Emit(output, ref written, offset + literal.Length, offset + literal.Length);
                     offset++;
-                    Work++;
                 }
             }
 

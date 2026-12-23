@@ -425,8 +425,7 @@ public sealed class SpdxLicenseTextMatcherTests
         for (var value = 0; value <= char.MaxValue; value++)
         {
             // Quotation marks are equivalent to each other here by design, unlike in .NET.
-            // U+A7DC is excluded because .NET pairs it with U+019B in Regex but not yet in char.ToLowerInvariant.
-            if (char.IsSurrogate((char)value) || "\ua7dc'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a".Contains((char)value)) continue;
+            if (char.IsSurrogate((char)value) || "'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a".Contains((char)value)) continue;
             var text = ((char)value).ToString();
             if (MatchesVariable(matcher, text) != reference.IsMatch(text)) differences.Add($"U+{value:X4}");
         }
@@ -457,7 +456,7 @@ public sealed class SpdxLicenseTextMatcherTests
     [Test]
     public async Task Constructor_ArbitrarySyntax_NeverAcceptsAnExpressionRegexReadsDifferently()
     {
-        const string alphabet = "aabB1-[]^{}2,()|*+?.\\wds: ";
+        const string alphabet = "aabB1-[]^{}2,()|*+?.\\wds: _";
         var random = new Random(20261224);
         var differences = new List<string>();
         var compared = 0;
@@ -496,6 +495,150 @@ public sealed class SpdxLicenseTextMatcherTests
 
         await Assert.That(string.Join('\n', differences.Take(10))).IsEqualTo("");
         await Assert.That(compared).IsGreaterThan(1000);
+    }
+
+    [Test]
+    public async Task Constructor_EscapedCharacter_IsReadAsRegexReadsItOrRejected()
+    {
+        var differences = new List<string>();
+        for (var value = 0; value <= char.MaxValue; value++)
+        {
+            // Quotation marks are equivalent to each other here by design, unlike in .NET.
+            if (char.IsSurrogate((char)value) || "'`\"\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a".Contains((char)value)) continue;
+            var text = ((char)value).ToString();
+            foreach (var expression in (string[])[$"\\{text}", $"[\\{text}]"])
+            {
+                SpdxLicenseTextMatcher matcher;
+                try
+                {
+                    matcher = CreateDelimitedMatcher(expression);
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (MatchesVariable(matcher, text) != CreateReference(expression).IsMatch(text)) differences.Add($"U+{value:X4} differs");
+                }
+                catch (ArgumentException)
+                {
+                    differences.Add($"U+{value:X4} is accepted");
+                }
+            }
+        }
+
+        await Assert.That(string.Join(' ', differences.Take(20))).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Constructor_ExpressionNestedBeyondTheDepthLimit_RejectsTemplate()
+    {
+        var expression = new string('(', 100) + "a" + new string(')', 100);
+
+        await Assert.That(() => CreateDelimitedMatcher(expression)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Constructor_OptionalRulesNestedBeyondTheDepthLimit_RejectsTemplate()
+    {
+        var template = string.Concat(Enumerable.Repeat("<<beginOptional>>a ", 100)) + string.Concat(Enumerable.Repeat("<<endOptional>>", 100));
+
+        await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", template)])).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task Match_DocumentSpellingAnAnchorWithAnotherCase_KeepsEveryMatchingCandidate()
+    {
+        // The Kelvin sign lowers to "k", so both templates match and the document must stay ambiguous.
+        var matcher = new SpdxLicenseTextMatcher(
+            "test",
+            [new("A", "Kite 'foo'"), new("B", "<<var;name=\"v\";original=\"\";match=\"K\">>ite 'foo'")]);
+
+        await Assert.That(matcher.TryMatch("Kite 'foo'"u8, out _)).IsFalse();
+        await Assert.That(matcher.TryMatch("\u212aite \u201cfoo\u201d"u8, out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task Match_AnchorSelectedCandidates_AgreeWithMatchingEveryTemplate()
+    {
+        string[] words = ["kite", "\u212aelvin", "\u00e5ngstr\u00f6m", "software", "license", "'quoted'", "notice", "terms", "(c)", "licensor's"];
+        var random = new Random(20261225);
+        var differences = new List<string>();
+        var resolved = 0;
+        for (var iteration = 0; iteration < 400; iteration++)
+        {
+            var templates = new SpdxLicenseTextTemplate[5];
+            var documents = new string[templates.Length];
+            for (var index = 0; index < templates.Length; index++)
+            {
+                var template = new StringBuilder();
+                var document = new StringBuilder();
+                for (var part = random.Next(2, 5); part > 0; part--)
+                {
+                    var word = words[random.Next(words.Length)];
+                    switch (random.Next(6))
+                    {
+                        case 0:
+                            template.Append("<<var;name=\"v\";original=\"\";match=\".+\">> ");
+                            document.Append(word).Append(' ');
+                            break;
+                        case 1:
+                            template.Append("<<beginOptional>>").Append(word).Append(" <<endOptional>>");
+                            if (random.Next(2) == 0) document.Append(word).Append(' ');
+                            break;
+                        default:
+                            template.Append(word).Append(' ');
+                            document.Append(word).Append(' ');
+                            break;
+                    }
+                }
+
+                templates[index] = new SpdxLicenseTextTemplate($"T{index}", template.Append("end").ToString());
+                documents[index] = document.Append("end").ToString();
+            }
+
+            var matcher = new SpdxLicenseTextMatcher("test", templates);
+            var programs = templates.Select(static template => SpdxLicenseTemplateProgram.Compile(template.Template)).ToArray();
+            foreach (var original in documents)
+            {
+                var document = string.Concat(original.Select(value => value switch
+                {
+                    'k' or '\u212a' => "kK\u212a"[random.Next(3)],
+                    '\u00e5' => "\u00e5\u00c5\u212b"[random.Next(3)],
+                    '\'' => "'\"`\u2019\u201c"[random.Next(5)],
+                    _ => random.Next(2) == 0 ? char.ToUpperInvariant(value) : value,
+                }));
+                var folded = new char[document.Length];
+                SpdxLicenseTemplateProgram.Fold(document, folded);
+                var matching = Enumerable.Range(0, programs.Length)
+                    .Where(index => programs[index].IsMatch(folded, long.MaxValue, out _, out _))
+                    .Select(index => templates[index].LicenseId)
+                    .ToArray();
+                var expected = matching.Length == 1 ? matching[0] : "";
+                matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var actual);
+                if (actual.Length != 0) resolved++;
+                if (actual != expected) differences.Add($"'{document}' resolved '{actual}', expected '{expected}'");
+            }
+        }
+
+        await Assert.That(string.Join('\n', differences.Take(5))).IsEqualTo("");
+        await Assert.That(resolved).IsGreaterThan(100);
+    }
+
+    [Test]
+    public async Task IsMatch_OverlappingLiteralMatches_CountsEveryComparison()
+    {
+        var program = SpdxLicenseTemplateProgram.Compile($"<<var;name=\"v\";original=\"\";match=\".*\">>{new string('a', 1000)}");
+        var text = new string('a', 10_000);
+
+        program.IsMatch(text, long.MaxValue, out _, out var work);
+        program.IsMatch(text, 1_000_000, out var exhausted, out var limitedWork);
+
+        await Assert.That(work).IsGreaterThan(9_000_000);
+        await Assert.That(exhausted).IsTrue();
+        await Assert.That(limitedWork).IsLessThan(1_000_000 + text.Length);
     }
 
     [Test]
@@ -559,6 +702,9 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("[a-[b]]")]
     [Arguments("[\\w-[b]]")]
     [Arguments("[[:alpha:]]")]
+    [Arguments("\\_")]
+    [Arguments("[\\_]")]
+    [Arguments("[a-\\_]")]
     [Arguments("^start")]
     public async Task Constructor_UnsupportedVariableExpression_RejectsTemplate(string expression)
     {

@@ -1,5 +1,4 @@
 ﻿using System.Text;
-using System.Text.RegularExpressions;
 
 using System.Buffers;
 using System.Collections.Frozen;
@@ -13,9 +12,9 @@ public readonly record struct SpdxLicenseTextTemplate(string LicenseId, string T
 
 /// <summary>Matches bounded UTF-8 license documents against a versioned SPDX template corpus.</summary>
 /// <remarks>
-/// Construction validates template rules and indexes required literal anchors. A candidate's regex is
-/// parsed once on first use, after the anchor index selects it. Runtime matching bounds both document
-/// bytes and regex execution time, and more than one matching identifier is deliberately unresolved.
+/// Construction validates template rules and indexes required literal anchors. A candidate is
+/// compiled once on first use, after the anchor index selects it. Runtime matching bounds both document
+/// bytes and match work, never elapsed time, and more than one matching identifier is deliberately unresolved.
 /// </remarks>
 /// <summary>Names which observable evidence in a license document produced the identifier.</summary>
 public enum SpdxLicenseTextMatchKind : byte
@@ -49,8 +48,14 @@ public sealed class SpdxLicenseTextMatcher
 
     private const int MaximumDeclaredUrlChars = 512;
 
+    /// <summary>The character and position steps one template may spend on one document.</summary>
+    /// <remarks>
+    /// The bundled templates spend about 1.3 million steps on the most expensive 1 MiB document observed,
+    /// so only a document built to be expensive reaches this limit.
+    /// </remarks>
+    private const long MaximumMatchWork = 16 * 1024 * 1024;
+
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly TimeSpan MatchTimeout = TimeSpan.FromSeconds(1);
     private readonly byte[]? templateBytes;
     private readonly TemplatePattern[] patterns;
     private readonly FrozenDictionary<string, int[]> anchoredPatterns;
@@ -267,8 +272,11 @@ public sealed class SpdxLicenseTextMatcher
         if (patterns.Length == 0) return true;
         var visited = ArrayPool<bool>.Shared.Rent(patterns.Length);
         visited.AsSpan(0, patterns.Length).Clear();
+        var rentedText = ArrayPool<char>.Shared.Rent(text.Length);
         try
         {
+            var foldedText = rentedText.AsSpan(0, text.Length);
+            SpdxLicenseTemplateProgram.Fold(text, foldedText);
             var lookup = anchoredPatterns.GetAlternateLookup<ReadOnlySpan<char>>();
             var wordStart = 0;
             for (var index = 0; index <= text.Length; index++)
@@ -282,7 +290,7 @@ public sealed class SpdxLicenseTextMatcher
                         var patternIndex = candidateIndexes[candidateIndex];
                         if (visited[patternIndex]) continue;
                         visited[patternIndex] = true;
-                        if (!TryMatchPattern(patterns[patternIndex], text, ref licenseId)) return false;
+                        if (!TryMatchPattern(patterns[patternIndex], text, foldedText, ref licenseId)) return false;
                     }
                 }
 
@@ -291,13 +299,14 @@ public sealed class SpdxLicenseTextMatcher
 
             for (var index = 0; index < unanchoredPatternIndexes.Length; index++)
             {
-                if (!TryMatchPattern(patterns[unanchoredPatternIndexes[index]], text, ref licenseId)) return false;
+                if (!TryMatchPattern(patterns[unanchoredPatternIndexes[index]], text, foldedText, ref licenseId)) return false;
             }
 
             return true;
         }
         finally
         {
+            ArrayPool<char>.Shared.Return(rentedText);
             ArrayPool<bool>.Shared.Return(visited);
         }
     }
@@ -365,14 +374,10 @@ public sealed class SpdxLicenseTextMatcher
     /// <summary>Removes the sentence punctuation a URL can pick up when prose ends on it.</summary>
     private static ReadOnlySpan<char> TrimUrlBoundary(ReadOnlySpan<char> url) => url.TrimEnd('.').TrimEnd(':');
 
-    private bool TryMatchPattern(TemplatePattern pattern, ReadOnlySpan<char> text, ref string licenseId)
+    private bool TryMatchPattern(TemplatePattern pattern, ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ref string licenseId)
     {
-        bool matched;
-        try
-        {
-            matched = pattern.IsMatch(text, templateBytes);
-        }
-        catch (RegexMatchTimeoutException)
+        var matched = pattern.IsMatch(text, foldedText, templateBytes, out var exhausted);
+        if (exhausted)
         {
             licenseId = string.Empty;
             return false;
@@ -387,69 +392,6 @@ public sealed class SpdxLicenseTextMatcher
 
         licenseId = pattern.LicenseId;
         return true;
-    }
-
-    private static Regex CreateRegex(ReadOnlySpan<char> template)
-    {
-        var pattern = new StringBuilder(template.Length * 2);
-        pattern.Append(@"\A\s*");
-        var position = 0;
-        var optionalDepth = 0;
-        while (position < template.Length)
-        {
-            var ruleStart = template[position..].IndexOf("<<", StringComparison.Ordinal);
-            if (ruleStart < 0)
-            {
-                AppendLiteral(pattern, template[position..]);
-                break;
-            }
-            ruleStart += position;
-
-            AppendLiteral(pattern, template.Slice(position, ruleStart - position));
-            if (ruleStart + 2 < template.Length && template[ruleStart + 2] == '<')
-            {
-                AppendLiteral(pattern, "<".AsSpan());
-                position = ruleStart + 1;
-                continue;
-            }
-
-            var ruleEnd = template[(ruleStart + 2)..].IndexOf(">>", StringComparison.Ordinal);
-            if (ruleEnd < 0)
-            {
-                throw new ArgumentException("SPDX license template contains an unterminated rule.", nameof(template));
-            }
-            ruleEnd += ruleStart + 2;
-
-            var rule = template.Slice(ruleStart + 2, ruleEnd - ruleStart - 2).Trim();
-            if (rule.SequenceEqual("beginOptional".AsSpan()))
-            {
-                pattern.Append("(?:");
-                optionalDepth++;
-            }
-            else if (rule.SequenceEqual("endOptional".AsSpan()))
-            {
-                if (optionalDepth == 0) throw new ArgumentException("SPDX license template closes an optional rule that was not opened.", nameof(template));
-                pattern.Append(")?");
-                optionalDepth--;
-            }
-            else if (rule.StartsWith("var;".AsSpan(), StringComparison.Ordinal))
-            {
-                pattern.Append("(?:").Append(ReadVariableMatch(rule)).Append(')');
-            }
-            else
-            {
-                throw new ArgumentException("SPDX license template contains an unsupported rule.", nameof(template));
-            }
-
-            position = ruleEnd + 2;
-        }
-
-        if (optionalDepth != 0) throw new ArgumentException("SPDX license template contains an unclosed optional rule.", nameof(template));
-        pattern.Append(@"\s*\z");
-        return new Regex(
-            pattern.ToString(),
-            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline,
-            MatchTimeout);
     }
 
     private static RequiredAnchors FindRequiredAnchors(ReadOnlySpan<char> template)
@@ -492,7 +434,7 @@ public sealed class SpdxLicenseTextMatcher
             }
             else if (rule.StartsWith("var;".AsSpan(), StringComparison.Ordinal))
             {
-                _ = ReadVariableMatch(rule);
+                SpdxLicenseTemplateProgram.ValidateVariable(rule);
             }
             else
             {
@@ -541,7 +483,7 @@ public sealed class SpdxLicenseTextMatcher
         throw new ArgumentException("SPDX license text templates require template text.", nameof(template));
     }
 
-    private static Regex CreateRegexUtf8(ReadOnlySpan<byte> template)
+    private static SpdxLicenseTemplateProgram CompileUtf8(ReadOnlySpan<byte> template)
     {
         const int maximumStackCharacters = 128;
         var characterCount = StrictUtf8.GetCharCount(template);
@@ -549,14 +491,14 @@ public sealed class SpdxLicenseTextMatcher
         {
             Span<char> characters = stackalloc char[maximumStackCharacters];
             var written = StrictUtf8.GetChars(template, characters);
-            return CreateRegex(characters[..written]);
+            return SpdxLicenseTemplateProgram.Compile(characters[..written]);
         }
 
         var rented = ArrayPool<char>.Shared.Rent(characterCount);
         try
         {
             var written = StrictUtf8.GetChars(template, rented);
-            return CreateRegex(rented.AsSpan(0, written));
+            return SpdxLicenseTemplateProgram.Compile(rented.AsSpan(0, written));
         }
         finally
         {
@@ -606,51 +548,6 @@ public sealed class SpdxLicenseTextMatcher
 
     }
 
-    /// <summary>Writes literal template text with SPDX's whitespace-insensitive comparison.</summary>
-    private static void AppendLiteral(StringBuilder pattern, ReadOnlySpan<char> literal)
-    {
-        for (var i = 0; i < literal.Length; i++)
-        {
-            var value = literal[i];
-            if (char.IsWhiteSpace(value))
-            {
-                var end = i + 1;
-                while (end < literal.Length && char.IsWhiteSpace(literal[end])) end++;
-                var separatesWords = i > 0
-                    && end < literal.Length
-                    && char.IsLetterOrDigit(literal[i - 1])
-                    && char.IsLetterOrDigit(literal[end]);
-                pattern.Append(separatesWords ? @"\s+" : @"\s*");
-                i = end - 1;
-                continue;
-            }
-
-            if (value is '\\' or '.' or '$' or '^' or '{' or '[' or '(' or '|' or ')' or '*' or '+' or '?' or '#')
-            {
-                pattern.Append('\\');
-            }
-
-            pattern.Append(value);
-        }
-    }
-
-    private static ReadOnlySpan<char> ReadVariableMatch(ReadOnlySpan<char> rule)
-    {
-        const string marker = "match=\"";
-        var start = rule.IndexOf(marker, StringComparison.Ordinal);
-        if (start < 0) throw new ArgumentException("SPDX variable rule has no match expression.", nameof(rule));
-        start += marker.Length;
-        for (var i = start; i < rule.Length; i++)
-        {
-            if (rule[i] != '"') continue;
-            var backslashes = 0;
-            for (var j = i - 1; j >= start && rule[j] == '\\'; j--) backslashes++;
-            if ((backslashes & 1) == 0) return rule[start..i];
-        }
-
-        throw new ArgumentException("SPDX variable rule contains an unterminated match expression.", nameof(rule));
-    }
-
     private readonly record struct RequiredAnchors(string Primary, string Secondary);
 
     private sealed class TemplatePattern
@@ -659,7 +556,7 @@ public sealed class SpdxLicenseTextMatcher
         private readonly int templateOffset;
         private readonly int templateLength;
         private readonly string secondaryAnchor;
-        private Regex? regex;
+        private SpdxLicenseTemplateProgram? program;
 
         public TemplatePattern(string licenseId, string template, string anchor, string secondaryAnchor)
         {
@@ -681,19 +578,20 @@ public sealed class SpdxLicenseTextMatcher
         public string LicenseId { get; }
         public string Anchor { get; }
 
-        public bool IsMatch(ReadOnlySpan<char> text, byte[]? templateBytes)
+        public bool IsMatch(ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, byte[]? templateBytes, out bool exhausted)
         {
+            exhausted = false;
             if (secondaryAnchor.Length != 0 && !text.Contains(secondaryAnchor, StringComparison.OrdinalIgnoreCase)) return false;
-            var current = Volatile.Read(ref regex);
+            var current = Volatile.Read(ref program);
             if (current is null)
             {
                 var created = template is not null
-                    ? CreateRegex(template)
-                    : CreateRegexUtf8(templateBytes!.AsSpan(templateOffset, templateLength));
-                current = Interlocked.CompareExchange(ref regex, created, null) ?? created;
+                    ? SpdxLicenseTemplateProgram.Compile(template)
+                    : CompileUtf8(templateBytes!.AsSpan(templateOffset, templateLength));
+                current = Interlocked.CompareExchange(ref program, created, null) ?? created;
             }
 
-            return current.IsMatch(text);
+            return current.IsMatch(foldedText, MaximumMatchWork, out exhausted, out _);
         }
     }
 }

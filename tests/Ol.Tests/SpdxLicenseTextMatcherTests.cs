@@ -232,6 +232,147 @@ public sealed class SpdxLicenseTextMatcherTests
             .Throws<ArgumentException>();
     }
 
+    private const string QuotedMit = """
+        (The MIT License)
+
+        Copyright (c) 2012-2013 Example Author
+
+        Permission is hereby granted, free of charge, to any person obtaining
+        a copy of this software and associated documentation files (the
+        'Software'), to deal in the Software without restriction, including
+        without limitation the rights to use, copy, modify, merge, publish,
+        distribute, sublicense, and/or sell copies of the Software, and to
+        permit persons to whom the Software is furnished to do so, subject to
+        the following conditions:
+
+        The above copyright notice and this permission notice shall be
+        included in all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+        EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+        MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+        IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+        CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+        TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+        SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+        """;
+
+    /// <summary>A template that a backtracking engine needs far longer than any reasonable timeout to reject.</summary>
+    private const string BacktrackingTemplate = """
+        shared <<var;name="a";original="";match=".+">> mark <<var;name="b";original="";match=".+">> mark <<var;name="c";original="";match=".+">> mark <<var;name="d";original="";match=".+">> mark <<var;name="e";original="";match=".+">> closing
+        """;
+
+    private static byte[] BacktrackingText(string ending)
+        => Encoding.UTF8.GetBytes("shared " + string.Concat(Enumerable.Repeat("closing mark ", 400)) + ending);
+
+    private static SpdxLicenseTextMatcher CreateBundledMatcher()
+    {
+        using var stream = typeof(SpdxLicenseTextCorpus).Assembly.GetManifestResourceStream(SpdxLicenseTextCorpus.EmbeddedResourceName)!;
+        return SpdxLicenseTextCorpus.LoadMatcher(stream, new SpdxLicenseIndex(["MIT"], []));
+    }
+
+    [Test]
+    public async Task Match_CostlyCandidateThatDoesNotMatch_StillResolvesTheMatchingTemplate()
+    {
+        var matcher = new SpdxLicenseTextMatcher(
+            "test",
+            [new("Costly", BacktrackingTemplate), new("Example", "shared <<var;name=\"rest\";original=\"\";match=\".+\">>")]);
+
+        await Assert.That(matcher.TryMatch(BacktrackingText("end"), out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Example");
+    }
+
+    [Test]
+    public async Task Match_CostlyCandidateThatAlsoMatches_StaysAmbiguous()
+    {
+        var matcher = new SpdxLicenseTextMatcher(
+            "test",
+            [new("Costly", BacktrackingTemplate), new("Example", "shared <<var;name=\"rest\";original=\"\";match=\".+\">>")]);
+
+        await Assert.That(matcher.TryMatch(BacktrackingText("closing"), out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task Match_InputExceedingTheWorkLimit_ResolvesNothingEveryTime()
+    {
+        var template = "shared" + string.Concat(Enumerable.Repeat(" <<var;name=\"a\";original=\"\";match=\".+\">> x", 400));
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Costly", template), new("Example", "shared <<var;name=\"rest\";original=\"\";match=\".+\">>")]);
+        var text = Encoding.UTF8.GetBytes("shared " + string.Concat(Enumerable.Repeat("x ", 500_000)));
+
+        await Assert.That(matcher.TryMatch(text, out _)).IsFalse();
+        await Assert.That(matcher.TryMatch(text, out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("'", "'")]
+    [Arguments("\"", "\"")]
+    [Arguments("\u201c", "\u201d")]
+    [Arguments("\u2018", "\u2019")]
+    [Arguments("``", "''")]
+    [Arguments("`", "'")]
+    public async Task Match_QuotationVariant_ResolvesMit(string open, string close)
+    {
+        var text = QuotedMit
+            .Replace("'Software'", $"{open}Software{close}", StringComparison.Ordinal)
+            .Replace("'AS IS'", $"{open}AS IS{close}", StringComparison.Ordinal);
+
+        await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("MIT");
+    }
+
+    [Test]
+    [Arguments("Permission is hereby granted", "Permission is not granted")]
+    [Arguments("without restriction", "without commercial restriction")]
+    [Arguments("'AS IS'", "'AS WAS'")]
+    [Arguments("'AS IS'", "AS IS")]
+    [Arguments("'AS IS'", "*AS IS*")]
+    [Arguments("DEALINGS IN THE SOFTWARE.", "DEALINGS IN THE SOFTWARE. The Software shall be used for Good, not Evil.")]
+    public async Task Match_QuotationVariantWithChangedTerms_ResolvesNothing(string original, string changed)
+    {
+        var text = QuotedMit.Replace(original, changed, StringComparison.Ordinal);
+
+        await Assert.That(text).IsNotEqualTo(QuotedMit);
+        await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("(MD5|MD4)", "md4", true)]
+    [Arguments("(MD5|MD4)", "MD6", false)]
+    [Arguments("name(\\(s\\))?", "Name(s)", true)]
+    [Arguments("name(\\(s\\))?", "name(s", false)]
+    [Arguments("([0-9]{4},\\s)*[0-9]{4}", "2001, 2002, 2003", true)]
+    [Arguments("([0-9]{4},\\s)*[0-9]{4}", "2001, 202, 2003", false)]
+    [Arguments("[^.]+\\.", "one sentence.", true)]
+    [Arguments("[^.]+\\.", "two. sentences.", false)]
+    [Arguments(".{2,4}", "abcd", true)]
+    [Arguments(".{6,8}", "abc", false)]
+    [Arguments(".{2,4}", "abcde", false)]
+    [Arguments("-{1,2}", "--", true)]
+    [Arguments("-{1,2}", "---", false)]
+    [Arguments("(The name of.+may not)|(Neither the name of.+nor the names of (its|their) contributors may)", "Neither the name of X nor the names of their contributors may", true)]
+    [Arguments("(The name of.+may not)|(Neither the name of.+nor the names of (its|their) contributors may)", "Neither the name of X nor the names of our contributors may", false)]
+    public async Task Match_VariableExpression_AppliesTheExpression(string expression, string value, bool expected)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", $"begin <<var;name=\"v\";original=\"\";match=\"{expression}\">> finish")]);
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"begin {value} finish"), out _)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("(?=lookahead)")]
+    [Arguments("\\bword\\b")]
+    [Arguments("(unclosed")]
+    [Arguments("[unclosed")]
+    [Arguments("(a)\\1")]
+    [Arguments("a**")]
+    [Arguments("a{3,1}")]
+    [Arguments("^start")]
+    public async Task Constructor_UnsupportedVariableExpression_RejectsTemplate(string expression)
+    {
+        await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", $"begin <<var;name=\"v\";original=\"\";match=\"{expression}\">> finish")]))
+            .Throws<ArgumentException>();
+    }
+
     private const string ApacheNotice = """
         Copyright (c) .NET Foundation and Contributors
 

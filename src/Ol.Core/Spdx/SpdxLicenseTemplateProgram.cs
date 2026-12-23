@@ -1,4 +1,5 @@
 ﻿using System.Buffers;
+using System.Globalization;
 using System.Text;
 
 namespace Ol.Core.Spdx;
@@ -252,8 +253,9 @@ internal sealed class SpdxLicenseTemplateProgram
                 var group = ParseAlternation(expression, ref position, literals);
                 if (position >= expression.Length || expression[position] != ')') throw UnsupportedExpression();
                 position++;
-                // A group stays one unit so that a later literal is never merged into it.
-                return group.Kind == NodeKind.Text ? Node.Sequence([group]) : group;
+                // A group stays one unit: a later literal must not merge into it, and an outer quantifier
+                // must repeat it rather than replace the bounds of a wildcard inside it.
+                return group.Kind is NodeKind.Text or NodeKind.Any ? Node.Sequence([group]) : group;
             case '\\':
                 if (TryReadEscape(expression, ref position, out value, out var category)) break;
                 return Node.OneOf(new CharacterClass([new CharacterRange('\0', '\0', category)], negated: false));
@@ -317,6 +319,13 @@ internal sealed class SpdxLicenseTemplateProgram
             var high = expression[position++];
             if (high == '[' || (high == '\\' && !TryReadEscape(expression, ref position, out high, out _)) || high < low) throw UnsupportedExpression();
             ranges.Add(new CharacterRange(low, high, '\0'));
+            // Documents hold only the folded quotation mark, so a range spanning any mark must accept that one.
+            for (var value = (int)low; value <= high; value++)
+            {
+                if (Fold((char)value) != FoldedQuote) continue;
+                ranges.Add(new CharacterRange(FoldedQuote, FoldedQuote, '\0'));
+                break;
+            }
         }
     }
 
@@ -344,9 +353,9 @@ internal sealed class SpdxLicenseTemplateProgram
                 if (end < 0) return false;
                 var bounds = expression.Slice(position + 1, end - 1);
                 var comma = bounds.IndexOf(',');
-                if (!int.TryParse(comma < 0 ? bounds : bounds[..comma], System.Globalization.NumberStyles.None, null, out minimum)) return false;
+                if (!int.TryParse(comma < 0 ? bounds : bounds[..comma], NumberStyles.None, null, out minimum)) return false;
                 if (comma < 0) maximum = minimum;
-                else if (comma + 1 < bounds.Length && !int.TryParse(bounds[(comma + 1)..], System.Globalization.NumberStyles.None, null, out maximum)) return false;
+                else if (comma + 1 < bounds.Length && !int.TryParse(bounds[(comma + 1)..], NumberStyles.None, null, out maximum)) return false;
                 if (maximum < minimum) throw UnsupportedExpression();
                 position += end + 1;
                 break;
@@ -412,8 +421,8 @@ internal sealed class SpdxLicenseTemplateProgram
                     'S' => !char.IsWhiteSpace(folded),
                     'd' => char.IsDigit(folded),
                     'D' => !char.IsDigit(folded),
-                    'w' => char.IsLetterOrDigit(folded) || folded == '_',
-                    'W' => !char.IsLetterOrDigit(folded) && folded != '_',
+                    'w' => IsWordCharacter(folded),
+                    'W' => !IsWordCharacter(folded),
                     _ => (folded >= range.Low && folded <= range.High) || (upper >= range.Low && upper <= range.High),
                 };
                 if (contained) return !negated;
@@ -421,6 +430,12 @@ internal sealed class SpdxLicenseTemplateProgram
 
             return negated;
         }
+
+        /// <summary>Tests the Unicode categories .NET regular expressions define as <c>\w</c>.</summary>
+        private static bool IsWordCharacter(char value) => char.GetUnicodeCategory(value) is
+            UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter
+            or UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or UnicodeCategory.NonSpacingMark
+            or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.ConnectorPunctuation;
     }
 
     /// <summary>An inclusive range of document positions.</summary>

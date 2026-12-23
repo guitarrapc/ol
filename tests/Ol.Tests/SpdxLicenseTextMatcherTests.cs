@@ -1,6 +1,7 @@
 ﻿using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
+using System.Text.RegularExpressions;
 using Ol.Core.Spdx;
 
 namespace Ol.Tests;
@@ -295,10 +296,11 @@ public sealed class SpdxLicenseTextMatcherTests
     [Test]
     public async Task Match_InputExceedingTheWorkLimit_ResolvesNothingEveryTime()
     {
-        var template = "shared" + string.Concat(Enumerable.Repeat(" <<var;name=\"a\";original=\"\";match=\".+\">> x", 400));
+        var template = "shared" + string.Concat(Enumerable.Repeat(" <<var;name=\"a\";original=\"\";match=\".+\">> x", 400)) + " !";
         var matcher = new SpdxLicenseTextMatcher("test", [new("Costly", template), new("Example", "shared <<var;name=\"rest\";original=\"\";match=\".+\">>")]);
         var text = Encoding.UTF8.GetBytes("shared " + string.Concat(Enumerable.Repeat("x ", 500_000)));
 
+        // Without the limit Costly is merely rejected for its missing "!", and Example resolves.
         await Assert.That(matcher.TryMatch(text, out _)).IsFalse();
         await Assert.That(matcher.TryMatch(text, out _)).IsFalse();
     }
@@ -357,6 +359,106 @@ public sealed class SpdxLicenseTextMatcherTests
 
         await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"begin {value} finish"), out _)).IsEqualTo(expected);
     }
+
+    [Test]
+    [Arguments("(.{2}){2}", "ab", false)]
+    [Arguments("(.{2}){2}", "abcd", true)]
+    [Arguments("(.{2}){2}", "abcde", false)]
+    [Arguments("(.{2})?", "a", false)]
+    [Arguments("(?:.{2,3})+", "a", false)]
+    [Arguments("([ab]){2}", "ab", true)]
+    [Arguments("([ab]){2}", "a", false)]
+    [Arguments("(a){2}b", "aab", true)]
+    [Arguments("(ab)c{2}", "abcc", true)]
+    [Arguments("(ab)c{2}", "abcabc", false)]
+    [Arguments("[']", "'", true)]
+    [Arguments("['-']", "'", true)]
+    [Arguments("[#-/]", "'", true)]
+    [Arguments("[^']", "'", false)]
+    [Arguments("[^'-']", "'", false)]
+    [Arguments("[^#-/]", "'", false)]
+    [Arguments("[a-z]", "'", false)]
+    [Arguments("[^a-z]", "'", true)]
+    [Arguments("\\w+", "e\u0301", true)]
+    [Arguments("\\W", "\u0301", false)]
+    [Arguments("\\w", "\u203f", true)]
+    public async Task Match_DelimitedVariableExpression_AgreesWithRegex(string expression, string value, bool expected)
+    {
+        await Assert.That(MatchesRegex(expression, value)).IsEqualTo(expected);
+        await Assert.That(MatchesVariable(CreateDelimitedMatcher(expression), value)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("\\w")]
+    [Arguments("\\W")]
+    [Arguments("\\d")]
+    [Arguments("\\D")]
+    [Arguments("\\s")]
+    [Arguments("\\S")]
+    [Arguments("[\\w-]")]
+    [Arguments("[^\\w-]")]
+    public async Task Match_CharacterCategory_AgreesWithRegexForEveryCharacter(string expression)
+    {
+        var matcher = CreateDelimitedMatcher(expression);
+        var reference = CreateReference(expression);
+        var differences = new List<string>();
+        for (var value = 0; value <= char.MaxValue; value++)
+        {
+            if (char.IsSurrogate((char)value)) continue;
+            var text = ((char)value).ToString();
+            if (MatchesVariable(matcher, text) != reference.IsMatch(text)) differences.Add($"U+{value:X4}");
+        }
+
+        await Assert.That(string.Join(' ', differences)).IsEqualTo("");
+    }
+
+    [Test]
+    public async Task Match_GeneratedVariableExpressions_AgreeWithRegex()
+    {
+        var random = new Random(20261223);
+        var differences = new List<string>();
+        for (var iteration = 0; iteration < 1000; iteration++)
+        {
+            var expression = GenerateExpression(random, 3);
+            var matcher = CreateDelimitedMatcher(expression);
+            var reference = CreateReference(expression);
+            for (var sample = 0; sample < 12; sample++)
+            {
+                var value = string.Concat(Enumerable.Range(0, random.Next(7)).Select(_ => "abAB1 ."[random.Next(7)]));
+                if (MatchesVariable(matcher, value) != reference.IsMatch(value)) differences.Add($"{expression} on '{value}'");
+            }
+        }
+
+        await Assert.That(string.Join('\n', differences.Take(10))).IsEqualTo("");
+    }
+
+    private static string GenerateExpression(Random random, int depth)
+    {
+        string[] atoms = ["a", "b", "B", "1", "\\.", ".", "[ab]", "[^a]", "[a-b1]", "\\w", "\\s", "\\d", "ab"];
+        string[] quantifiers = ["", "", "", "*", "+", "?", "{2}", "{1,2}", "{0,3}", "{2,}", "+?"];
+        var parts = Enumerable.Range(0, random.Next(1, 4)).Select(_ =>
+        {
+            var atom = depth > 0 && random.Next(3) == 0
+                ? $"{(random.Next(2) == 0 ? "(" : "(?:")}{GenerateExpression(random, depth - 1)})"
+                : atoms[random.Next(atoms.Length)];
+            return atom + quantifiers[random.Next(quantifiers.Length)];
+        });
+        return string.Join(random.Next(4) == 0 ? "|" : "", parts);
+    }
+
+    /// <summary>Delimits the variable so that adjacent template whitespace cannot absorb part of its value.</summary>
+    private static SpdxLicenseTextMatcher CreateDelimitedMatcher(string expression)
+        => new("test", [new("Example", $"begin:<<var;name=\"v\";original=\"\";match=\"{expression}\">>:finish")]);
+
+    private static bool MatchesVariable(SpdxLicenseTextMatcher matcher, string value)
+        => matcher.TryMatch(Encoding.UTF8.GetBytes($"begin:{value}:finish"), out _);
+
+    /// <summary>Asks .NET whether the whole value matches.</summary>
+    /// <remarks>The non-backtracking engine is the reference because the default one overflows on some generated nested quantifiers.</remarks>
+    private static bool MatchesRegex(string expression, string value) => CreateReference(expression).IsMatch(value);
+
+    private static Regex CreateReference(string expression)
+        => new($@"\A(?:{expression})\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.NonBacktracking);
 
     [Test]
     [Arguments("(?=lookahead)")]

@@ -1,6 +1,8 @@
 ﻿using System.Buffers;
+using System.Collections.Concurrent;
 using System.Net;
 using Ol.Core.Licensing;
+using Ol.Core.PackageManagers;
 using Ol.Core.SourceRepository;
 using Ol.Core.Spdx;
 
@@ -32,6 +34,8 @@ public sealed class DeclaredGitHubFileArtifactCollector
     private readonly int retryCount;
     private readonly DeclaredGitHubFileCache? cache;
     private readonly bool refresh;
+    // Declared files whose content is unknown rather than absent, so nothing may stand in for them.
+    private readonly ConcurrentDictionary<string, byte> failedTargets = new(StringComparer.Ordinal);
 
     /// <summary>Creates a collector using the process-wide HTTP client and dedicated Ol GitHub token.</summary>
     public DeclaredGitHubFileArtifactCollector(
@@ -80,6 +84,27 @@ public sealed class DeclaredGitHubFileArtifactCollector
         ScanComponent[] components,
         int concurrency,
         CancellationToken cancellationToken = default)
+        => EnrichAsync(components, concurrency, relocated: false, cancellationToken);
+
+    /// <summary>Reads the license file a repository reports now in place of a declared root license file that is gone.</summary>
+    /// <remarks>
+    /// Runs after <see cref="EnrichAsync(ScanComponent[], int, CancellationToken)"/> and repository
+    /// collection. A published package keeps the URL it was released with, while the repository renames
+    /// its default branch or its license file. The publisher still named that repository's license, so
+    /// the file the License API located but could not identify is the document to read. A component that
+    /// is already resolved, or whose declaration names anything else, is left alone.
+    /// </remarks>
+    public ValueTask<DeclaredGitHubFileArtifactCollection> EnrichRelocatedAsync(
+        ScanComponent[] components,
+        int concurrency,
+        CancellationToken cancellationToken = default)
+        => EnrichAsync(components, concurrency, relocated: true, cancellationToken);
+
+    private ValueTask<DeclaredGitHubFileArtifactCollection> EnrichAsync(
+        ScanComponent[] components,
+        int concurrency,
+        bool relocated,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(components);
         ArgumentOutOfRangeException.ThrowIfLessThan(concurrency, 1);
@@ -87,7 +112,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
         if (components.Length == 0) return ValueTask.FromResult(new DeclaredGitHubFileArtifactCollection(components, default));
         if (components.Length == 1)
         {
-            if (!TryGetTarget(components[0], out var target))
+            if (!TryGetTarget(components[0], relocated, out var target))
             {
                 return ValueTask.FromResult(new DeclaredGitHubFileArtifactCollection(components, default));
             }
@@ -95,7 +120,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
             return EnrichSingleAsync(components, target, cancellationToken);
         }
 
-        return EnrichCoreAsync(components, concurrency, cancellationToken);
+        return EnrichCoreAsync(components, concurrency, relocated, cancellationToken);
     }
 
     private async ValueTask<DeclaredGitHubFileArtifactCollection> EnrichSingleAsync(
@@ -127,6 +152,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
     private async ValueTask<DeclaredGitHubFileArtifactCollection> EnrichCoreAsync(
         ScanComponent[] components,
         int concurrency,
+        bool relocated,
         CancellationToken cancellationToken)
     {
 
@@ -138,7 +164,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
         var targetCount = 0;
         try
         {
-            targetCount = PlanTargets(components, targets, componentTargetIndexes, ref targetIndexes);
+            targetCount = PlanTargets(components, relocated, targets, componentTargetIndexes, ref targetIndexes);
             if (targetCount == 1)
             {
                 results[0] = await FetchAsync(targets[0], cancellationToken).ConfigureAwait(false);
@@ -190,8 +216,9 @@ public sealed class DeclaredGitHubFileArtifactCollector
         }
     }
 
-    private static int PlanTargets(
+    private int PlanTargets(
         ReadOnlySpan<ScanComponent> components,
+        bool relocated,
         Span<DeclaredGitHubFileTarget> targets,
         Span<int> componentTargetIndexes,
         ref Dictionary<string, int>? targetIndexes)
@@ -200,7 +227,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
         for (var componentIndex = 0; componentIndex < components.Length; componentIndex++)
         {
             ref readonly var component = ref components[componentIndex];
-            if (!TryGetTarget(component, out var target)) continue;
+            if (!TryGetTarget(component, relocated, out var target)) continue;
             if (targetIndexes is null && targetCount == LinearPlanningComponentLimit)
             {
                 targetIndexes = new Dictionary<string, int>(components.Length, StringComparer.Ordinal);
@@ -238,7 +265,38 @@ public sealed class DeclaredGitHubFileArtifactCollector
         return targetCount;
     }
 
-    private static bool TryGetTarget(in ScanComponent component, out DeclaredGitHubFileTarget target)
+    private bool TryGetTarget(in ScanComponent component, bool relocated, out DeclaredGitHubFileTarget target)
+        => relocated ? TryGetRelocatedTarget(component, out target) : TryGetDeclaredTarget(component, out target);
+
+    private bool TryGetRelocatedTarget(in ScanComponent component, out DeclaredGitHubFileTarget target)
+    {
+        target = default;
+        if (component.Status is LicenseStatus.Matched or LicenseStatus.Conflict
+            || !TryGetDeclaredTarget(component, out var declared)
+            || !NuGetPackageMetadataProvider.IsDetectableLicenseFileName(declared.Path)
+            || failedTargets.ContainsKey(declared.CacheKey)) return false;
+
+        for (var candidateIndex = 0; candidateIndex < component.CandidateCount; candidateIndex++)
+        {
+            var candidate = component.GetCandidate(candidateIndex);
+            if ((candidate.Warnings & LicenseCandidateWarnings.SourceLicenseNotRecognized) == 0
+                || candidate.Evidence.SourceRepository is not { } source
+                || !IsRepository(source.Repository, declared)
+                || !DeclaredGitHubFileTarget.TryCreate(source.LicenseUrl, out target)) continue;
+            // The declared file itself was already looked up and was not there.
+            return !string.Equals(target.CacheKey, declared.CacheKey, StringComparison.Ordinal);
+        }
+
+        return false;
+    }
+
+    private static bool IsRepository(ReadOnlySpan<char> repository, in DeclaredGitHubFileTarget target)
+        => repository.Length == target.Owner.Length + target.Name.Length + 1
+        && repository.StartsWith(target.Owner, StringComparison.OrdinalIgnoreCase)
+        && repository[target.Owner.Length] == '/'
+        && repository.EndsWith(target.Name, StringComparison.OrdinalIgnoreCase);
+
+    private static bool TryGetDeclaredTarget(in ScanComponent component, out DeclaredGitHubFileTarget target)
     {
         target = default;
         if (component.Purl.IsEmpty && component.SourceId.IsEmpty) return false;
@@ -314,6 +372,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (exception is OperationCanceledException or SourceRepositoryFetchException or HttpRequestException or IOException)
         {
+            failedTargets.TryAdd(target.CacheKey, 0);
             return new FileLookupResult(default, Requested: true, HasDocument: false, FetchError: true, CacheHit: false, CacheMiss: cacheMiss);
         }
     }

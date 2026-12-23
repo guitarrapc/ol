@@ -297,6 +297,78 @@ public sealed class DeclaredGitHubFileArtifactCollectorTests
         await Assert.That(handler.Authorization).IsEqualTo("Bearer secret");
     }
 
+    [Test]
+    public async Task EnrichRelocated_DeclaredRootLicenseMoved_ReadsTheFileTheRepositoryReports()
+    {
+        var handler = new GitHubContentsHandler("MIT License");
+        var (components, matcher, spdx) = CreateInputs("https://raw.githubusercontent.com/Humanizr/Humanizer/master/LICENSE", count: 2);
+        for (var i = 0; i < components.Length; i++) components[i] = AddSourceEvidence(components[i], "humanizr/humanizer", "https://github.com/Humanizr/Humanizer/blob/main/license.txt");
+        var collector = CreateCollector(handler, matcher, spdx);
+
+        var result = await collector.EnrichRelocatedAsync(components, concurrency: 1);
+
+        await Assert.That(handler.CallCount).IsEqualTo(1);
+        await Assert.That(handler.RequestUri).IsEqualTo("https://api.github.test/repos/Humanizr/Humanizer/contents/license.txt?ref=main");
+        await Assert.That(result.Summary).IsEqualTo(new DeclaredGitHubFileArtifactCollectionSummary(1, 1, 0, 0, 1, 2, 0));
+        await Assert.That(result.Components[0].Status).IsEqualTo(LicenseStatus.Matched);
+        await Assert.That(result.Components[0].License.ToString()).IsEqualTo("MIT");
+        var artifact = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1).Evidence.PackageArtifact!;
+        await Assert.That(artifact.Path).IsEqualTo("license.txt");
+    }
+
+    // A file the publisher named for one part of the repository, or in another repository, is not the
+    // document the repository-level answer describes.
+    [Test]
+    [Arguments("https://github.com/Humanizr/Humanizer/blob/master/src/LICENSE", "https://github.com/Humanizr/Humanizer/blob/main/license.txt", true)]
+    [Arguments("https://github.com/Humanizr/Humanizer/blob/master/LICENSE.MIT", "https://github.com/Humanizr/Humanizer/blob/main/license.txt", true)]
+    [Arguments("https://github.com/other/Humanizer/blob/master/LICENSE", "https://github.com/Humanizr/Humanizer/blob/main/license.txt", true)]
+    [Arguments("https://example.com/LICENSE", "https://github.com/Humanizr/Humanizer/blob/main/license.txt", true)]
+    [Arguments("https://github.com/Humanizr/Humanizer/blob/master/LICENSE", "https://github.com/Humanizr/Humanizer/blob/master/LICENSE", true)]
+    [Arguments("https://github.com/Humanizr/Humanizer/blob/master/LICENSE", "", true)]
+    [Arguments("https://github.com/Humanizr/Humanizer/blob/master/LICENSE", "https://github.com/Humanizr/Humanizer/blob/main/license.txt", false)]
+    public async Task EnrichRelocated_NotTheDeclaredRootLicense_DoesNotFetch(string declared, string reported, bool notRecognized)
+    {
+        var handler = new GitHubContentsHandler("MIT License");
+        var (components, matcher, spdx) = CreateInputs(declared);
+        components[0] = AddSourceEvidence(components[0], "Humanizr/Humanizer", reported, notRecognized);
+
+        await CreateCollector(handler, matcher, spdx).EnrichRelocatedAsync(components, concurrency: 1);
+
+        await Assert.That(handler.CallCount).IsEqualTo(0);
+        await Assert.That(components[0].Status).IsEqualTo(LicenseStatus.Unknown);
+    }
+
+    [Test]
+    public async Task EnrichRelocated_DeclaredFileFetchFailed_DoesNotSubstituteAnotherFile()
+    {
+        var handler = new GitHubContentsHandler("MIT License", HttpStatusCode.InternalServerError, failuresBeforeSuccess: 1);
+        var (components, matcher, spdx) = CreateInputs("https://github.com/Humanizr/Humanizer/blob/master/LICENSE");
+        var collector = CreateCollector(handler, matcher, spdx);
+
+        await collector.EnrichAsync(components, concurrency: 1);
+        components[0] = AddSourceEvidence(components[0], "Humanizr/Humanizer", "https://github.com/Humanizr/Humanizer/blob/main/license.txt");
+        await collector.EnrichRelocatedAsync(components, concurrency: 1);
+
+        await Assert.That(handler.CallCount).IsEqualTo(1);
+        await Assert.That(components[0].Status).IsEqualTo(LicenseStatus.Unknown);
+    }
+
+    private static DeclaredGitHubFileArtifactCollector CreateCollector(HttpMessageHandler handler, SpdxLicenseTextMatcher matcher, SpdxLicenseIndex spdx)
+        => new(matcher, spdx, retryCount: 0, new HttpClient(handler), GitHubAuthentication.Create(), new Uri("https://api.github.test/"));
+
+    private static ScanComponent AddSourceEvidence(ScanComponent component, string repository, string licenseUrl, bool notRecognized = true)
+        => LicenseReconciler.AddCandidate(component, new LicenseCandidate(
+            LicenseCandidateSource.GitHubLicenseApi,
+            LicenseCandidateKind.License,
+            default,
+            default,
+            LicenseStatus.Unknown,
+            false,
+            notRecognized ? LicenseCandidateWarnings.SourceLicenseNotRecognized : LicenseCandidateWarnings.None,
+            new LicenseEvidence(
+                LicenseEvidenceKind.SourceRepository,
+                SourceRepository: new SourceRepositoryEvidence(repository, "default", 200, "", "license.txt", "", "other", "Other", licenseUrl))));
+
     private static (ScanComponent[] Components, SpdxLicenseTextMatcher Matcher, SpdxLicenseIndex Spdx) CreateInputs(string location, int count = 1)
     {
         var spdx = new SpdxLicenseIndex(["MIT"], []);

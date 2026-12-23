@@ -995,6 +995,66 @@ public sealed class SpdxLicenseTextMatcherTests
         return output.ToArray();
     }
 
+    private const string HumanizerTrailer = """
+
+
+        ==============================================================================
+
+        Inflector (https://github.com/srkirkland/Inflector)
+        The MIT License (MIT)
+        Copyright (c) 2013 Scott Kirkland
+
+        ==============================================================================
+
+        ByteSize (https://github.com/omar/ByteSize)
+        The MIT License (MIT)
+        Copyright (c) 2013-2014 Omar Khudeira (http://omar.io)
+
+        ==============================================================================
+        """;
+
+    private static SpdxLicenseTextMatcher CreateNameAwareMatcher()
+        => new(
+            "test",
+            [new("MIT", MitTemplate)],
+            licenseIndex: new SpdxLicenseIndex(["MIT", "Apache-2.0"], [], licenseNames: ["MIT License", "Apache License 2.0"]));
+
+    [Test]
+    public async Task Match_HumanizerLicenseWithSameLicenseAttributions_ResolvesMit()
+    {
+        var matched = CreateNameAwareMatcher().TryMatch(Encoding.UTF8.GetBytes(CoreFxMit + HumanizerTrailer), out var licenseId, out var kind);
+
+        await Assert.That(matched).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("MIT");
+        await Assert.That(kind).IsEqualTo(SpdxLicenseTextMatchKind.Template);
+    }
+
+    [Test]
+    [Arguments("====\nLib (https://example.com/lib)\nApache License 2.0\nCopyright (c) A")]
+    [Arguments("====\nLib (https://example.com/lib)\nThe MIT License (Apache-2.0)\nCopyright (c) A")]
+    [Arguments("====\nLib (https://example.com/lib)\nThe MIT License (MIT)\nCopyright (c) A\nCommercial use is prohibited.")]
+    [Arguments("====\nLib (https://example.com/lib)\nThe MIT License (MIT)\nCopyright (c) A\n====\nCommercial use is prohibited.")]
+    [Arguments("====\nLib (https://example.com/lib)\nThe MIT License (MIT)")]
+    [Arguments("====\nLib (https://example.com/lib)\nCopyright (c) A")]
+    [Arguments("====\nCommercial use is prohibited.")]
+    [Arguments("====")]
+    [Arguments("Lib (https://example.com/lib)\nThe MIT License (MIT)\nCopyright (c) A")]
+    public async Task Match_TrailerThatIsNotOnlySameLicenseAttributions_ResolvesNothing(string trailer)
+    {
+        var matched = CreateNameAwareMatcher().TryMatch(Encoding.UTF8.GetBytes($"{CoreFxMit}\n\n{trailer}\n"), out var licenseId);
+
+        await Assert.That(matched).IsFalse();
+        await Assert.That(licenseId).IsEmpty();
+    }
+
+    [Test]
+    public async Task Match_AttributionsAfterChangedGrant_ResolvesNothing()
+    {
+        var text = CoreFxMit.Replace("free of charge", "for a fee", StringComparison.Ordinal) + HumanizerTrailer;
+
+        await Assert.That(CreateNameAwareMatcher().TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
     private sealed class NonSeekableReadStream(byte[] bytes) : Stream
     {
         private readonly MemoryStream inner = new(bytes, writable: false);

@@ -270,6 +270,10 @@ This exists because reproducing a license text and pointing at it are both decla
 
 Only a URL SPDX publishes for exactly one license resolves anything, so a redirector, a project's own page, and a page SPDX shares between licenses stay unread and unresolved, and a document listing several licenses' URLs resolves nothing. A URL is read where prose ends it, apart from trailing sentence punctuation, and only the spellings [`seeAlso`](#contract-spdx-license-see-also) already ignores are normalized. Evidence records which reading produced the identifier: `spdx-template` for a reproduced text and `spdx-license-url` for a declared URL, so a reviewer knows whether to look in the document for a license body or for a link. A document that resolved nothing keeps `spdx-template`, because that is what was attempted.
 
+<a id="contract-spdx-license-text-attributions"></a>
+
+A document that no template matches whole is matched once more without trailing attributions. The tail starts at the first rule line (three or more of one of `=`, `-`, `*`, `_`) and is set aside only when every block in it is a `name (url)` line, an SPDX license name, and one or more copyright lines, and every block names the same license the text above it matches. The name may carry a leading `The` and its identifier in parentheses, as in `The MIT License (MIT)`. Humanizer's license is the case: MIT in full, then two incorporated works under MIT. Any other line in the tail could state a further term, and an attribution under another license leaves more than one license to account for, so both resolve nothing.
+
 <a id="contract-deprecated-identifiers"></a>
 ## Deprecated Identifiers
 

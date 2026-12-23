@@ -255,6 +255,15 @@ public sealed class SpdxLicenseTextMatcher
         licenseId = string.Empty;
         kind = SpdxLicenseTextMatchKind.None;
         if (!TryMatchTemplates(text, ref licenseId)) return false;
+        if (licenseId.Length == 0
+            && TrySplitAttributions(text, out var governingText, out var attributedLicenseId)
+            && (!TryMatchTemplates(governingText, ref licenseId)
+                || (licenseId.Length != 0 && !string.Equals(licenseId, attributedLicenseId, StringComparison.Ordinal))))
+        {
+            licenseId = string.Empty;
+            return false;
+        }
+
         if (licenseId.Length != 0) kind = SpdxLicenseTextMatchKind.Template;
         if (licenseIndex is not null && !TryMatchDeclaredUrls(text, ref licenseId))
         {
@@ -265,6 +274,104 @@ public sealed class SpdxLicenseTextMatcher
         if (licenseId.Length == 0) return false;
         if (kind == SpdxLicenseTextMatchKind.None) kind = SpdxLicenseTextMatchKind.DeclaredUrl;
         return true;
+    }
+
+    /// <summary>Splits a license text from trailing attributions that name one and the same license.</summary>
+    /// <remarks>
+    /// A project often appends the works it incorporates below a rule line, each as a
+    /// <c>name (url)</c> line, a license title, and copyright lines. The tail is accepted only when every
+    /// line has that shape. Any other line could state a further term, so it leaves the whole document
+    /// to the exact template match that already failed.
+    /// </remarks>
+    private bool TrySplitAttributions(ReadOnlySpan<char> text, out ReadOnlySpan<char> governingText, out string licenseId)
+    {
+        governingText = default;
+        licenseId = string.Empty;
+        if (licenseIndex is null) return false;
+
+        var expected = AttributionLine.Rule;
+        var offset = 0;
+        while (offset < text.Length)
+        {
+            var lineStart = offset;
+            var lineLength = text[offset..].IndexOf('\n');
+            offset = lineLength < 0 ? text.Length : offset + lineLength + 1;
+            var line = text[lineStart..offset].Trim();
+            if (line.IsEmpty) continue;
+
+            var isRule = IsRuleLine(line);
+            if (governingText.IsEmpty)
+            {
+                if (!isRule) continue;
+                governingText = text[..lineStart];
+                if (governingText.IsWhiteSpace()) return false;
+                expected = AttributionLine.Name;
+                continue;
+            }
+
+            switch (expected)
+            {
+                case AttributionLine.Name when isRule:
+                    break;
+                case AttributionLine.Name when IsAttributionName(line):
+                    expected = AttributionLine.Title;
+                    break;
+                case AttributionLine.Title when TryResolveLicenseTitle(line, out var titled)
+                    && (licenseId.Length == 0 || string.Equals(licenseId, titled, StringComparison.Ordinal)):
+                    licenseId = titled;
+                    expected = AttributionLine.Copyright;
+                    break;
+                case AttributionLine.Copyright or AttributionLine.CopyrightOrRule when line.StartsWith("Copyright ", StringComparison.OrdinalIgnoreCase):
+                    expected = AttributionLine.CopyrightOrRule;
+                    break;
+                case AttributionLine.CopyrightOrRule when isRule:
+                    expected = AttributionLine.Name;
+                    break;
+                default:
+                    return false;
+            }
+        }
+
+        return licenseId.Length != 0 && expected is (AttributionLine.Name or AttributionLine.CopyrightOrRule);
+    }
+
+    private static bool IsRuleLine(ReadOnlySpan<char> line)
+        => line.Length >= 3 && line[0] is ('=' or '-' or '*' or '_') && line.IndexOfAnyExcept(line[0]) < 0;
+
+    private static bool IsAttributionName(ReadOnlySpan<char> line)
+    {
+        var open = line.LastIndexOf('(');
+        if (open <= 0 || line[^1] != ')') return false;
+        var url = line[(open + 1)..^1];
+        return IndexOfUrlStart(url) == 0 && UrlLength(url) == url.Length;
+    }
+
+    /// <summary>Resolves an SPDX license name, allowing the article and the parenthesized identifier titles carry.</summary>
+    private bool TryResolveLicenseTitle(ReadOnlySpan<char> title, out string licenseId)
+    {
+        licenseId = string.Empty;
+        ReadOnlySpan<char> identifier = default;
+        if (title[^1] == ')' && title.LastIndexOf('(') is > 0 and var open)
+        {
+            identifier = title[(open + 1)..^1];
+            title = title[..open].TrimEnd();
+        }
+
+        if (title.StartsWith("The ", StringComparison.OrdinalIgnoreCase)) title = title[4..];
+        Span<byte> utf8 = stackalloc byte[256];
+        if (!Encoding.UTF8.TryGetBytes(title, utf8, out var written)
+            || !licenseIndex!.TryNormalizeLicenseNameUtf8Slice(utf8[..written], out var normalized, out _)) return false;
+        licenseId = normalized.ToString();
+        return identifier.IsEmpty || identifier.Equals(licenseId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private enum AttributionLine : byte
+    {
+        Rule,
+        Name,
+        Title,
+        Copyright,
+        CopyrightOrRule,
     }
 
     private bool TryMatchTemplates(ReadOnlySpan<char> text, ref string licenseId)

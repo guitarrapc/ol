@@ -221,6 +221,16 @@ internal static class ScanExecution
                 var sourceEnrichment = sourceService.EnrichAsync(enrichedComponents, resolutions, preparation.Concurrency).GetAwaiter().GetResult();
                 enrichedComponents = sourceEnrichment.Components;
                 sourceRepositorySummary = sourceEnrichment.Summary;
+                var relocatedFileEnrichment = declaredGitHubFileCollector.EnrichRelocatedAsync(enrichedComponents, preparation.Concurrency).GetAwaiter().GetResult();
+                enrichedComponents = relocatedFileEnrichment.Components;
+                declaredGitHubFileSummary = new DeclaredGitHubFileArtifactCollectionSummary(
+                    declaredGitHubFileSummary.TargetCount + relocatedFileEnrichment.Summary.TargetCount,
+                    declaredGitHubFileSummary.GitHubRequestCount + relocatedFileEnrichment.Summary.GitHubRequestCount,
+                    declaredGitHubFileSummary.CacheHitCount + relocatedFileEnrichment.Summary.CacheHitCount,
+                    declaredGitHubFileSummary.CacheMissCount + relocatedFileEnrichment.Summary.CacheMissCount,
+                    declaredGitHubFileSummary.DocumentCount + relocatedFileEnrichment.Summary.DocumentCount,
+                    declaredGitHubFileSummary.MatchedCount + relocatedFileEnrichment.Summary.MatchedCount,
+                    declaredGitHubFileSummary.FetchErrorCount + relocatedFileEnrichment.Summary.FetchErrorCount);
                 gitHubRateLimit = declaredGitHubFileCollector.RateLimit ?? sourceService.RateLimit;
             }
 

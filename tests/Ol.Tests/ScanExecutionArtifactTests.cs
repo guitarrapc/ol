@@ -3,6 +3,7 @@ using System.Text;
 using Ol.Core.GitHub;
 using Ol.Core.Licensing;
 using Ol.Core.PackageManagers;
+using Ol.Core.SourceRepository;
 using Ol.Internals;
 
 namespace Ol.Tests;
@@ -196,6 +197,68 @@ public sealed class ScanExecutionArtifactTests
         }
     }
 
+    [Test]
+    public async Task Execute_DeclaredLicenseMovedAndUnrecognizedByGitHub_ResolvesFromReportedFile()
+    {
+        var root = CreateTemporaryRoot();
+        var inputPath = Path.Combine(root, "bom.json");
+        var cacheRoot = Path.Combine(root, "cache");
+        await File.WriteAllTextAsync(inputPath, """
+            {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.6",
+              "components": [
+                {
+                  "bom-ref": "humanizer",
+                  "type": "library",
+                  "name": "Humanizer.Core",
+                  "version": "2.2.0",
+                  "purl": "pkg:generic/Humanizer.Core@2.2.0",
+                  "licenses": [ { "license": { "name": "See URL", "url": "https://raw.githubusercontent.com/Humanizr/Humanizer/master/LICENSE" } } ],
+                  "externalReferences": [ { "type": "vcs", "url": "https://github.com/Humanizr/Humanizer" } ]
+                }
+              ]
+            }
+            """, Encoding.UTF8);
+        SourceRepositoryTarget.TryCreate("https://github.com/Humanizr/Humanizer", out var repository);
+        await new SourceRepositoryCache(Path.Combine(cacheRoot, "source-repository")).WriteAsync(new SourceRepositoryRecord(
+            repository.CacheKey, "github-license-api", "none", repository.Repository, repository.Ref, HttpStatusCode.OK,
+            new GitHubLicenseResult("NOASSERTION", "other", "Other", "license.txt", "sha", "https://github.com/Humanizr/Humanizer/blob/main/license.txt"),
+            [], [], DateTimeOffset.UtcNow));
+        var handler = new GitHubContentsHandler(MitLicense + """
+
+
+            ==============================================================================
+
+            Inflector (https://github.com/srkirkland/Inflector)
+            The MIT License (MIT)
+            Copyright (c) 2013 Scott Kirkland
+
+            ==============================================================================
+            """, missingPath: "/contents/LICENSE");
+
+        try
+        {
+            var prepared = ScanExecution.TryPrepare([inputPath], "cyclonedx", null, cacheRoot, false, 1, 0, out var preparation, out var preparationError);
+            await Assert.That(prepared).IsTrue().Because(preparationError);
+            var collector = new DeclaredGitHubFileArtifactCollector(preparation.Spdx.Matcher, preparation.Spdx.Index, retryCount: 0, new HttpClient(handler), GitHubAuthentication.Create(), new Uri("https://api.github.test/"));
+
+            var executed = ScanExecution.TryExecute(preparation, refresh: false, noExternalEvidence: false, includeHash: false, out var completed, out var executionError, collector);
+
+            await Assert.That(executed).IsTrue().Because(executionError);
+            var component = completed.Result.Components.Single();
+            await Assert.That(component.Status).IsEqualTo(LicenseStatus.Matched);
+            await Assert.That(component.License.ToString()).IsEqualTo("MIT");
+            await Assert.That(handler.RequestUri).IsEqualTo("https://api.github.test/repos/Humanizr/Humanizer/contents/license.txt?ref=main");
+            await Assert.That(completed.DeclaredGitHubFileSummary).IsEqualTo(
+                new DeclaredGitHubFileArtifactCollectionSummary(2, 2, 0, 0, 1, 1, 0));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string CreateTemporaryRoot()
     {
         var root = Path.Combine(Path.GetTempPath(), $"ol-scan-artifact-{Guid.NewGuid():N}");
@@ -219,7 +282,7 @@ public sealed class ScanExecutionArtifactTests
             }
             """;
 
-    private sealed class GitHubContentsHandler(string document) : HttpMessageHandler
+    private sealed class GitHubContentsHandler(string document, string? missingPath = null) : HttpMessageHandler
     {
         public int CallCount { get; private set; }
         public string RequestUri { get; private set; } = string.Empty;
@@ -228,6 +291,11 @@ public sealed class ScanExecutionArtifactTests
         {
             CallCount++;
             RequestUri = request.RequestUri!.AbsoluteUri;
+            if (missingPath is not null && request.RequestUri.AbsolutePath.EndsWith(missingPath, StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
             var content = Convert.ToBase64String(Encoding.UTF8.GetBytes(document));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {

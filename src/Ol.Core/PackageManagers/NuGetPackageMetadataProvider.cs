@@ -207,7 +207,7 @@ public sealed class NuGetPackageMetadataProvider : PackageMetadataProvider
     /// license among several in the same repository, and the repository-level answer would be a
     /// different file.
     /// </remarks>
-    private static bool IsDetectableLicenseFileName(ReadOnlySpan<char> value)
+    internal static bool IsDetectableLicenseFileName(ReadOnlySpan<char> value)
     {
         var dot = value.LastIndexOf('.');
         if (dot >= 0

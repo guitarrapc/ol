@@ -33,11 +33,19 @@ internal sealed class SpdxLicenseTemplateProgram
     }
 
     /// <summary>Compiles one template.</summary>
-    public static SpdxLicenseTemplateProgram Compile(ReadOnlySpan<char> template)
+    /// <param name="template">The template.</param>
+    /// <param name="contained">
+    /// Whether the program accepts a document that holds the template's text anywhere, instead of one that is
+    /// that text. The text must then be delimited by the document's edges or by characters that are not word
+    /// characters, which is what lets the words found by <see cref="FindRequiredWords"/> select it.
+    /// </param>
+    public static SpdxLicenseTemplateProgram Compile(ReadOnlySpan<char> template, bool contained = false)
     {
         var literals = new StringBuilder(template.Length);
         var scopes = new Stack<List<Node>>();
-        var nodes = new List<Node> { Node.Run(CharacterClass.Whitespace, 0) };
+        var nodes = new List<Node>();
+        if (contained) nodes.Add(ParseExpression(@"(.*\W)?", literals));
+        nodes.Add(Node.Run(CharacterClass.Whitespace, 0));
         var reader = new TemplateReader(template);
         while (reader.Read())
         {
@@ -62,6 +70,7 @@ internal sealed class SpdxLicenseTemplateProgram
         }
 
         nodes.Add(Node.Run(CharacterClass.Whitespace, 0));
+        if (contained) nodes.Add(ParseExpression(@"(\W.*)?", literals));
         return new SpdxLicenseTemplateProgram(literals.ToString(), Node.Sequence([.. nodes]));
     }
 
@@ -76,16 +85,25 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <param name="template">The template.</param>
     /// <param name="longest">The longest such word, folded, or an empty string when none has four characters.</param>
     /// <param name="second">The longest such word that differs from <paramref name="longest"/>, folded, or an empty string.</param>
+    /// <param name="requiredLength">The <see cref="CountText">text</see> the template requires outside optional rules and variables.</param>
     /// <exception cref="ArgumentException">The template is malformed or uses unsupported syntax.</exception>
-    public static void FindRequiredWords(ReadOnlySpan<char> template, out string longest, out string second)
+    public static void FindRequiredWords(ReadOnlySpan<char> template, out string longest, out string second, out int requiredLength)
     {
         ReadOnlySpan<char> best = default;
         ReadOnlySpan<char> runnerUp = default;
+        requiredLength = 0;
         var reader = new TemplateReader(template);
         while (reader.Read())
         {
-            if (reader.Kind == PartKind.Variable) ValidateVariable(reader.Text);
-            else if (reader.Kind == PartKind.Literal && reader.OptionalDepth == 0) ConsiderWords(reader.Text, reader.StartsTemplate, reader.EndsTemplate, ref best, ref runnerUp);
+            if (reader.Kind == PartKind.Variable)
+            {
+                ValidateVariable(reader.Text);
+            }
+            else if (reader.Kind == PartKind.Literal && reader.OptionalDepth == 0)
+            {
+                requiredLength += CountText(reader.Text);
+                ConsiderWords(reader.Text, reader.StartsTemplate, reader.EndsTemplate, ref best, ref runnerUp);
+            }
         }
 
         longest = best.Length >= 4 ? FoldToString(best) : string.Empty;
@@ -124,6 +142,11 @@ internal sealed class SpdxLicenseTemplateProgram
             }
         }
     }
+
+    /// <summary>Counts the characters of a text other than spaces, tabs and line breaks.</summary>
+    /// <remarks>Line wrapping differs between a template and a document, so those characters say nothing about how much text there is.</remarks>
+    public static int CountText(ReadOnlySpan<char> text)
+        => text.Length - text.Count(' ') - text.Count('\n') - text.Count('\r') - text.Count('\t');
 
     /// <summary>Tests whether a character continues a word of the folded document.</summary>
     public static bool IsWordPart(char value) => Classify(value) == CharacterKind.Word;

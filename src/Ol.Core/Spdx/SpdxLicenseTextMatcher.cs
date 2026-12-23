@@ -104,7 +104,7 @@ public sealed class SpdxLicenseTextMatcher
             try
             {
                 var anchors = FindRequiredAnchors(template.Template);
-                patterns[i] = new TemplatePattern(template.LicenseId, template.Template, anchors.Primary, anchors.Secondary);
+                patterns[i] = new TemplatePattern(template.LicenseId, template.Template, anchors);
                 if (patterns[i].Anchor.Length == 0)
                 {
                     unanchored.Add(i);
@@ -166,7 +166,7 @@ public sealed class SpdxLicenseTextMatcher
             try
             {
                 var anchors = FindRequiredAnchorsUtf8(templateBytes.AsSpan(template.Offset, template.Length));
-                patterns[i] = new TemplatePattern(template.LicenseId, template.Offset, template.Length, anchors.Primary, anchors.Secondary);
+                patterns[i] = new TemplatePattern(template.LicenseId, template.Offset, template.Length, anchors);
                 if (patterns[i].Anchor.Length == 0)
                 {
                     unanchored.Add(i);
@@ -278,6 +278,8 @@ public sealed class SpdxLicenseTextMatcher
             var foldedText = rentedText.AsSpan(0, text.Length);
             SpdxLicenseTemplateProgram.Fold(text, foldedText);
             var lookup = anchoredPatterns.GetAlternateLookup<ReadOnlySpan<char>>();
+            var best = -1;
+            var tied = false;
             var wordStart = 0;
             // Anchors are folded like the document, so the index never drops a template the match would accept.
             for (var index = 0; index <= foldedText.Length; index++)
@@ -291,7 +293,7 @@ public sealed class SpdxLicenseTextMatcher
                         var patternIndex = candidateIndexes[candidateIndex];
                         if (visited[patternIndex]) continue;
                         visited[patternIndex] = true;
-                        if (!TryMatchPattern(patterns[patternIndex], foldedText, ref licenseId)) return false;
+                        if (!TryConsider(patternIndex, foldedText, ref best, ref tied)) return false;
                     }
                 }
 
@@ -300,9 +302,13 @@ public sealed class SpdxLicenseTextMatcher
 
             for (var index = 0; index < unanchoredPatternIndexes.Length; index++)
             {
-                if (!TryMatchPattern(patterns[unanchoredPatternIndexes[index]], foldedText, ref licenseId)) return false;
+                visited[unanchoredPatternIndexes[index]] = true;
+                if (!TryConsider(unanchoredPatternIndexes[index], foldedText, ref best, ref tied)) return false;
             }
 
+            if (best < 0) return true;
+            if (tied || HoldsAnotherLicenseText(best, visited, foldedText)) return false;
+            licenseId = patterns[best].LicenseId;
             return true;
         }
         finally
@@ -375,31 +381,55 @@ public sealed class SpdxLicenseTextMatcher
     /// <summary>Removes the sentence punctuation a URL can pick up when prose ends on it.</summary>
     private static ReadOnlySpan<char> TrimUrlBoundary(ReadOnlySpan<char> url) => url.TrimEnd('.').TrimEnd(':');
 
-    private bool TryMatchPattern(TemplatePattern pattern, ReadOnlySpan<char> foldedText, ref string licenseId)
+    /// <summary>Matches one candidate and keeps the matching template that requires the most text.</summary>
+    /// <remarks>
+    /// A template whose variable accepts arbitrary text also accepts a longer license that ends in its own
+    /// text. The longer license's template requires that text, so it explains more of the document. Two
+    /// matching templates that require the same amount leave the document unresolved.
+    /// </remarks>
+    /// <returns><see langword="false" /> when the work limit was spent, which resolves nothing.</returns>
+    private bool TryConsider(int patternIndex, ReadOnlySpan<char> foldedText, ref int best, ref bool tied)
     {
-        var matched = pattern.IsMatch(foldedText, templateBytes, out var exhausted);
-        if (exhausted)
-        {
-            licenseId = string.Empty;
-            return false;
-        }
-
+        var pattern = patterns[patternIndex];
+        var matched = pattern.IsMatch(foldedText, templateBytes, contained: false, out var exhausted);
+        if (exhausted) return false;
         if (!matched) return true;
-        if (licenseId.Length != 0 && !string.Equals(licenseId, pattern.LicenseId, StringComparison.Ordinal))
+        if (best < 0 || pattern.RequiredLength > patterns[best].RequiredLength)
         {
-            licenseId = string.Empty;
-            return false;
+            best = patternIndex;
+            tied = false;
+        }
+        else if (pattern.RequiredLength == patterns[best].RequiredLength)
+        {
+            tied = true;
         }
 
-        licenseId = pattern.LicenseId;
         return true;
+    }
+
+    /// <summary>Tests whether the document holds the complete text of a license other than the one that matched.</summary>
+    /// <remarks>
+    /// The matching template accepted that text through a variable, so the document states two licenses and
+    /// names neither alone. Only a document long enough to hold both required texts is examined, because a
+    /// license whose own text includes a shorter license would otherwise never resolve.
+    /// </remarks>
+    private bool HoldsAnotherLicenseText(int best, bool[] candidates, ReadOnlySpan<char> foldedText)
+    {
+        var remaining = SpdxLicenseTemplateProgram.CountText(foldedText) - patterns[best].RequiredLength;
+        for (var index = 0; index < patterns.Length; index++)
+        {
+            if (index == best || !candidates[index] || patterns[index].RequiredLength > remaining) continue;
+            if (patterns[index].IsMatch(foldedText, templateBytes, contained: true, out var exhausted) || exhausted) return true;
+        }
+
+        return false;
     }
 
     private static RequiredAnchors FindRequiredAnchors(ReadOnlySpan<char> template)
     {
-        SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary);
+        SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary, out var requiredLength);
         // The start of a required word is required too, so a shortened anchor still never hides a match.
-        return new RequiredAnchors(primary, secondary.Length > MaximumSecondaryAnchorLength ? secondary[..MaximumSecondaryAnchorLength] : secondary);
+        return new RequiredAnchors(primary, secondary.Length > MaximumSecondaryAnchorLength ? secondary[..MaximumSecondaryAnchorLength] : secondary, requiredLength);
     }
 
     private static RequiredAnchors FindRequiredAnchorsUtf8(ReadOnlySpan<byte> template)
@@ -435,7 +465,7 @@ public sealed class SpdxLicenseTextMatcher
         throw new ArgumentException("SPDX license text templates require template text.", nameof(template));
     }
 
-    private static SpdxLicenseTemplateProgram CompileUtf8(ReadOnlySpan<byte> template)
+    private static SpdxLicenseTemplateProgram CompileUtf8(ReadOnlySpan<byte> template, bool contained)
     {
         const int maximumStackCharacters = 128;
         var characterCount = StrictUtf8.GetCharCount(template);
@@ -443,14 +473,14 @@ public sealed class SpdxLicenseTextMatcher
         {
             Span<char> characters = stackalloc char[maximumStackCharacters];
             var written = StrictUtf8.GetChars(template, characters);
-            return SpdxLicenseTemplateProgram.Compile(characters[..written]);
+            return SpdxLicenseTemplateProgram.Compile(characters[..written], contained);
         }
 
         var rented = ArrayPool<char>.Shared.Rent(characterCount);
         try
         {
             var written = StrictUtf8.GetChars(template, rented);
-            return SpdxLicenseTemplateProgram.Compile(rented.AsSpan(0, written));
+            return SpdxLicenseTemplateProgram.Compile(rented.AsSpan(0, written), contained);
         }
         finally
         {
@@ -458,7 +488,7 @@ public sealed class SpdxLicenseTextMatcher
         }
     }
 
-    private readonly record struct RequiredAnchors(string Primary, string Secondary);
+    private readonly record struct RequiredAnchors(string Primary, string Secondary, int RequiredLength);
 
     private sealed class TemplatePattern
     {
@@ -467,38 +497,44 @@ public sealed class SpdxLicenseTextMatcher
         private readonly int templateLength;
         private readonly string secondaryAnchor;
         private SpdxLicenseTemplateProgram? program;
+        private SpdxLicenseTemplateProgram? containedProgram;
 
-        public TemplatePattern(string licenseId, string template, string anchor, string secondaryAnchor)
+        public TemplatePattern(string licenseId, string template, RequiredAnchors anchors)
         {
             LicenseId = licenseId;
             this.template = template;
-            Anchor = anchor;
-            this.secondaryAnchor = secondaryAnchor;
+            Anchor = anchors.Primary;
+            secondaryAnchor = anchors.Secondary;
+            RequiredLength = anchors.RequiredLength;
         }
 
-        public TemplatePattern(string licenseId, int templateOffset, int templateLength, string anchor, string secondaryAnchor)
+        public TemplatePattern(string licenseId, int templateOffset, int templateLength, RequiredAnchors anchors)
         {
             LicenseId = licenseId;
             this.templateOffset = templateOffset;
             this.templateLength = templateLength;
-            Anchor = anchor;
-            this.secondaryAnchor = secondaryAnchor;
+            Anchor = anchors.Primary;
+            secondaryAnchor = anchors.Secondary;
+            RequiredLength = anchors.RequiredLength;
         }
 
         public string LicenseId { get; }
         public string Anchor { get; }
+        public int RequiredLength { get; }
 
-        public bool IsMatch(ReadOnlySpan<char> foldedText, byte[]? templateBytes, out bool exhausted)
+        /// <summary>Matches the document, or with <paramref name="contained"/> a part of it, against the template.</summary>
+        public bool IsMatch(ReadOnlySpan<char> foldedText, byte[]? templateBytes, bool contained, out bool exhausted)
         {
             exhausted = false;
             if (secondaryAnchor.Length != 0 && foldedText.IndexOf(secondaryAnchor) < 0) return false;
-            var current = Volatile.Read(ref program);
+            ref var slot = ref contained ? ref containedProgram : ref program;
+            var current = Volatile.Read(ref slot);
             if (current is null)
             {
                 var created = template is not null
-                    ? SpdxLicenseTemplateProgram.Compile(template)
-                    : CompileUtf8(templateBytes!.AsSpan(templateOffset, templateLength));
-                current = Interlocked.CompareExchange(ref program, created, null) ?? created;
+                    ? SpdxLicenseTemplateProgram.Compile(template, contained)
+                    : CompileUtf8(templateBytes!.AsSpan(templateOffset, templateLength), contained);
+                current = Interlocked.CompareExchange(ref slot, created, null) ?? created;
             }
 
             return current.IsMatch(foldedText, MaximumMatchWork, out exhausted, out _);

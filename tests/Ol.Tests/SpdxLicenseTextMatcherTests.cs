@@ -263,8 +263,8 @@ public sealed class SpdxLicenseTextMatcherTests
         shared <<var;name="a";original="";match=".+">> mark <<var;name="b";original="";match=".+">> mark <<var;name="c";original="";match=".+">> mark <<var;name="d";original="";match=".+">> mark <<var;name="e";original="";match=".+">> closing
         """;
 
-    private static byte[] BacktrackingText(string ending)
-        => Encoding.UTF8.GetBytes("shared " + string.Concat(Enumerable.Repeat("closing mark ", 400)) + ending);
+    private static byte[] BacktrackingText(string word, string ending)
+        => Encoding.UTF8.GetBytes("shared " + string.Concat(Enumerable.Repeat(word + " mark ", 400)) + ending);
 
     private static SpdxLicenseTextMatcher CreateBundledMatcher()
     {
@@ -279,18 +279,20 @@ public sealed class SpdxLicenseTextMatcherTests
             "test",
             [new("Costly", BacktrackingTemplate), new("Example", "shared <<var;name=\"rest\";original=\"\";match=\".+\">>")]);
 
-        await Assert.That(matcher.TryMatch(BacktrackingText("end"), out var licenseId)).IsTrue();
+        // The text never spells the word Costly ends with, so Costly neither matches it nor is held by it.
+        await Assert.That(matcher.TryMatch(BacktrackingText("opening", "end"), out var licenseId)).IsTrue();
         await Assert.That(licenseId).IsEqualTo("Example");
     }
 
     [Test]
-    public async Task Match_CostlyCandidateThatAlsoMatches_StaysAmbiguous()
+    public async Task Match_CostlyCandidateThatAlsoMatches_ResolvesNothing()
     {
         var matcher = new SpdxLicenseTextMatcher(
             "test",
             [new("Costly", BacktrackingTemplate), new("Example", "shared <<var;name=\"rest\";original=\"\";match=\".+\">>")]);
 
-        await Assert.That(matcher.TryMatch(BacktrackingText("closing"), out _)).IsFalse();
+        // Costly requires more text and matches, and the text also holds everything Example requires.
+        await Assert.That(matcher.TryMatch(BacktrackingText("closing", "closing"), out _)).IsFalse();
     }
 
     [Test]
@@ -471,14 +473,14 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
-    public async Task Match_BundledSleepycatWrittenWithEnDashes_DoesNotResolveAnotherLicense()
+    public async Task Match_BundledSleepycatWrittenWithEnDashes_ResolvesSleepycat()
     {
         var template = ReadBundledTemplates().Single(template => template.LicenseId == "Sleepycat");
         var text = Encoding.UTF8.GetBytes(RenderTemplate(template.Template, keepOptional: true, static () => false).Replace('-', '\u2013'));
 
-        // The text still matches its own template, so the other template that matches it cannot resolve it alone.
-        await Assert.That(new SpdxLicenseTextMatcher("test", [template]).TryMatch(text, out _)).IsTrue();
-        await Assert.That(CreateBundledMatcher().TryMatch(text, out _)).IsFalse();
+        // Without the dashes folded the text fails its own template, and the shorter template that accepts it resolves it.
+        await Assert.That(CreateBundledMatcher().TryMatch(text, out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Sleepycat");
     }
 
     [Test]
@@ -659,8 +661,8 @@ public sealed class SpdxLicenseTextMatcherTests
     [Test]
     public async Task Match_DocumentSpellingAnAnchorWithAnotherCase_KeepsEveryMatchingCandidate()
     {
-        // The Kelvin sign lowers to "k", so both templates match and the document must stay ambiguous.
-        SpdxLicenseTextTemplate[] templates = [new("A", "Kite 'foo'"), new("B", "<<var;name=\"v\";original=\"\";match=\"K\">>ite 'foo'")];
+        // The Kelvin sign lowers to "k", so both templates match. They require the same amount of text, so neither is preferred.
+        SpdxLicenseTextTemplate[] templates = [new("A", "Kite <<var;name=\"v\";original=\"\";match=\"'\">>foo'"), new("B", "<<var;name=\"v\";original=\"\";match=\"K\">>ite 'foo'")];
         var matcher = new SpdxLicenseTextMatcher("test", templates);
 
         foreach (var document in (string[])["Kite 'foo'", "\u212aite \u201cfoo\u201d"])
@@ -676,7 +678,8 @@ public sealed class SpdxLicenseTextMatcherTests
     public async Task Match_WordThatMayJoinAVariable_KeepsEveryMatchingCandidate()
     {
         // "Kitex" satisfies both templates, because the whitespace between "Kite" and the variable is optional.
-        SpdxLicenseTextTemplate[] templates = [new("A", "Kite <<var;name=\"v\";original=\"\";match=\"x\">> 'foo'"), new("B", "Kitex 'foo'")];
+        // They require the same amount of text, so neither is preferred.
+        SpdxLicenseTextTemplate[] templates = [new("A", "Kite <<var;name=\"v\";original=\"\";match=\"x\">> 'foo'"), new("B", "Kitex 'fo<<var;name=\"v\";original=\"\";match=\"o\">>'")];
         var text = "Kitex \u201cfoo\u201d"u8.ToArray();
 
         // Each template alone resolves the document, so resolving nothing means both were selected.
@@ -738,20 +741,96 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
+    [Arguments("Sleepycat", "BSD-3-Clause")]
+    [Arguments("FSL-1.1-MIT", "MIT")]
+    [Arguments("Net-SNMP", "BSD-3-Clause")]
+    [Arguments("OpenSSL", "SSLeay-standalone")]
     [Arguments("BSD-2-Clause-FreeBSD", "BSD-2-Clause-Views")]
     [Arguments("BSD-2-Clause-NetBSD", "BSD-2-Clause")]
     [Arguments("bzip2-1.0.5", "bzip2-1.0.6")]
-    public async Task Match_BundledTextThatDiffersFromAnotherLicenseOnlyInQuotationMarks_ResolvesNothing(string licenseId, string otherLicenseId)
+    public async Task Match_BundledTextAlsoAcceptedByATemplateWithLessRequiredText_ResolvesItsOwnLicense(string licenseId, string otherLicenseId)
     {
         var templates = ReadBundledTemplates();
         var template = templates.Single(template => template.LicenseId == licenseId);
         var other = templates.Single(template => template.LicenseId == otherLicenseId);
         var text = Encoding.UTF8.GetBytes(RenderTemplate(template.Template, keepOptional: true, static () => false));
 
-        // Each of the two templates alone resolves the text, so resolving nothing comes from both matching.
-        await Assert.That(new SpdxLicenseTextMatcher("test", [template]).TryMatch(text, out _)).IsTrue();
+        // The other template alone resolves the text, so the answer comes from preferring the one that requires more of it.
         await Assert.That(new SpdxLicenseTextMatcher("test", [other]).TryMatch(text, out _)).IsTrue();
-        await Assert.That(CreateBundledMatcher().TryMatch(text, out _)).IsFalse();
+        await Assert.That(CreateBundledMatcher().TryMatch(text, out var resolved)).IsTrue();
+        await Assert.That(resolved).IsEqualTo(licenseId);
+    }
+
+    [Test]
+    [Arguments("MIT", "BSD-3-Clause")]
+    [Arguments("BSD-3-Clause", "MIT")]
+    [Arguments("MIT", "ISC")]
+    [Arguments("Apache-2.0", "MIT")]
+    public async Task Match_DocumentHoldingTheCompleteTextsOfTwoLicenses_ResolvesNothing(string firstLicenseId, string secondLicenseId)
+    {
+        var templates = ReadBundledTemplates();
+        var first = RenderTemplate(templates.Single(template => template.LicenseId == firstLicenseId).Template, keepOptional: true, static () => false);
+        var second = RenderTemplate(templates.Single(template => template.LicenseId == secondLicenseId).Template, keepOptional: true, static () => false);
+        var matcher = CreateBundledMatcher();
+
+        // Each text alone resolves its license, so resolving nothing comes from the document holding both.
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(first), out var resolved)).IsTrue();
+        await Assert.That(resolved).IsEqualTo(firstLicenseId);
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(second), out resolved)).IsTrue();
+        await Assert.That(resolved).IsEqualTo(secondLicenseId);
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(first + "\n\n" + second), out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("MIT")]
+    [Arguments("ISC")]
+    [Arguments("BSD-3-Clause")]
+    public async Task Match_DocumentRepeatingOneLicenseText_ResolvesThatLicense(string licenseId)
+    {
+        var text = RenderTemplate(ReadBundledTemplates().Single(template => template.LicenseId == licenseId).Template, keepOptional: true, static () => false);
+
+        await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(text + "\n\n" + text + "\n\n" + text), out var resolved)).IsTrue();
+        await Assert.That(resolved).IsEqualTo(licenseId);
+    }
+
+    [Test]
+    public async Task Match_EveryBundledText_ResolvesItsOwnLicenseOrNothing()
+    {
+        var wrong = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var resolved = 0;
+        var matcher = CreateBundledMatcher();
+        Parallel.ForEach(ReadBundledTemplates(), template =>
+        {
+            foreach (var keepOptional in (bool[])[true, false])
+            {
+                var text = Encoding.UTF8.GetBytes(RenderTemplate(template.Template, keepOptional, static () => false));
+                if (!matcher.TryMatch(text, out var licenseId)) continue;
+                Interlocked.Increment(ref resolved);
+                if (licenseId != template.LicenseId) wrong.Add($"{template.LicenseId}->{licenseId}");
+            }
+        });
+
+        // StandardML-NJ is the deprecated identifier of the same license, and its template requires more of the same text.
+        await Assert.That(string.Join(' ', wrong.Distinct().Order())).IsEqualTo("SMLNJ->StandardML-NJ");
+        await Assert.That(resolved).IsGreaterThan(0);
+    }
+
+    [Test]
+    [Arguments("opening inner words closing words", false)]
+    [Arguments("opening (inner words) closing words", false)]
+    [Arguments("openinginner words closing words", true)]
+    [Arguments("opening inner wordsclosing words", true)]
+    public async Task Match_AnotherLicenseTextInsideTheDocument_CountsOnlyWhenItStandsApartFromOtherWords(string text, bool resolves)
+    {
+        SpdxLicenseTextTemplate[] templates =
+        [
+            new("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>closing words"),
+            new("Inner", "inner words"),
+        ];
+        var matcher = new SpdxLicenseTextMatcher("test", templates);
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId)).IsEqualTo(resolves);
+        await Assert.That(licenseId).IsEqualTo(resolves ? "Outer" : "");
     }
 
     [Test]
@@ -888,6 +967,12 @@ public sealed class SpdxLicenseTextMatcherTests
 
             var matcher = new SpdxLicenseTextMatcher("test", templates);
             var programs = templates.Select(static template => SpdxLicenseTemplateProgram.Compile(template.Template)).ToArray();
+            var contained = templates.Select(static template => SpdxLicenseTemplateProgram.Compile(template.Template, contained: true)).ToArray();
+            var required = templates.Select(static template =>
+            {
+                SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length);
+                return length;
+            }).ToArray();
             foreach (var original in documents)
             {
                 var document = string.Concat(original.Select(value => value switch
@@ -900,11 +985,20 @@ public sealed class SpdxLicenseTextMatcherTests
                 }));
                 var folded = new char[document.Length];
                 SpdxLicenseTemplateProgram.Fold(document, folded);
-                var matching = Enumerable.Range(0, programs.Length)
-                    .Where(index => programs[index].IsMatch(folded, long.MaxValue, out _, out _))
-                    .Select(index => templates[index].LicenseId)
-                    .ToArray();
-                var expected = matching.Length == 1 ? matching[0] : "";
+                // The rule is applied to every template here, and by the matcher only to the ones its anchors select.
+                var matching = Enumerable.Range(0, programs.Length).Where(index => programs[index].IsMatch(folded, long.MaxValue, out _, out _)).ToArray();
+                var expected = "";
+                if (matching.Length != 0)
+                {
+                    var most = matching.Max(index => required[index]);
+                    var best = matching.Where(index => required[index] == most).ToArray();
+                    var remaining = SpdxLicenseTemplateProgram.CountText(folded) - most;
+                    if (best.Length == 1 && !Enumerable.Range(0, programs.Length).Any(index => index != best[0] && required[index] <= remaining && contained[index].IsMatch(folded, long.MaxValue, out _, out _)))
+                    {
+                        expected = templates[best[0]].LicenseId;
+                    }
+                }
+
                 matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var actual);
                 if (actual.Length != 0) resolved++;
                 if (actual != expected) differences.Add($"'{document}' resolved '{actual}', expected '{expected}'");

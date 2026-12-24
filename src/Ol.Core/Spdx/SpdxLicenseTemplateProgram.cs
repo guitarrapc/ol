@@ -110,6 +110,35 @@ internal sealed class SpdxLicenseTemplateProgram
         second = runnerUp.Length >= 4 ? FoldToString(runnerUp) : string.Empty;
     }
 
+    /// <summary>Reads the words of a template in order as <see cref="SpdxLicenseTextPassages"/> hashes them.</summary>
+    /// <param name="template">The template.</param>
+    /// <param name="acrossRules">
+    /// Whether the words continue across rules, with a variable read as its <c>original</c> text. Otherwise
+    /// every rule adds a zero, which ends a run of words, so that a run is text the template states itself.
+    /// </param>
+    /// <param name="words">The list that receives the word hashes.</param>
+    public static void ReadWords(ReadOnlySpan<char> template, bool acrossRules, List<ulong> words)
+    {
+        var reader = new TemplateReader(template);
+        while (reader.Read())
+        {
+            if (reader.Kind == PartKind.Literal) SpdxLicenseTextPassages.AddWords(reader.Text, words);
+            else if (!acrossRules) words.Add(0);
+            else if (reader.Kind == PartKind.Variable) SpdxLicenseTextPassages.AddWords(ReadVariableOriginal(reader.Text), words);
+        }
+    }
+
+    /// <summary>Reads the example text of a variable rule, or nothing when the rule has none.</summary>
+    private static ReadOnlySpan<char> ReadVariableOriginal(ReadOnlySpan<char> rule)
+    {
+        const string marker = ";original=\"";
+        var start = rule.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0) return default;
+        var text = rule[(start + marker.Length)..];
+        var end = text.IndexOf("\";", StringComparison.Ordinal);
+        return end < 0 ? default : text[..end];
+    }
+
     private static void ConsiderWords(ReadOnlySpan<char> literal, bool startsTemplate, bool endsTemplate, ref ReadOnlySpan<char> best, ref ReadOnlySpan<char> runnerUp)
     {
         var tokens = new LiteralTokenizer(literal);

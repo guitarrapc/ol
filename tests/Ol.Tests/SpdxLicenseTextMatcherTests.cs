@@ -877,6 +877,105 @@ public sealed class SpdxLicenseTextMatcherTests
         return string.Join('\n', lines);
     }
 
+    /// <summary>The spellings the SPDX matching guidelines declare equivalent, one group per line.</summary>
+    private static readonly string[][] EquivalentSpellings =
+    [
+        ["acknowledgement", "acknowledgment"], ["analog", "analogue"], ["and", "&"], ["analyze", "analyse"], ["artifact", "artefact"],
+        ["authorization", "authorisation"], ["authorized", "authorised"], ["caliber", "calibre"], ["canceled", "cancelled"],
+        ["capitalizations", "capitalisations"], ["catalog", "catalogue"], ["categorize", "categorise"], ["center", "centre"],
+        ["copyright holder", "copyright owner"], ["emphasized", "emphasised"], ["favor", "favour"], ["favorite", "favourite"],
+        ["fulfill", "fulfil"], ["fulfillment", "fulfilment"], ["initialize", "initialise"], ["judgement", "judgment"],
+        ["labeling", "labelling"], ["labor", "labour"], ["license", "licence"], ["maximize", "maximise"],
+        ["merchantability", "merchantibility"], ["modeled", "modelled"], ["modeling", "modelling"], ["noncommercial", "non-commercial"],
+        ["offense", "offence"], ["optimize", "optimise"], ["organization", "organisation"], ["organize", "organise"],
+        ["percent", "per cent"], ["practice", "practise"], ["program", "programme"], ["realize", "realise"], ["recognize", "recognise"],
+        ["signaling", "signalling"], ["sublicense", "sub-license", "sub license"], ["utilization", "utilisation"], ["while", "whilst"],
+        ["wilfull", "wilful"], ["http://", "https://"], ["(c)", "\u00a9"],
+    ];
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task Match_EveryBundledTextInAnEquivalentSpelling_ResolvesWhatThePlainTextResolves(int shift)
+    {
+        var differences = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var resolved = 0;
+        var rewritten = 0;
+        var matcher = CreateBundledMatcher();
+        Parallel.ForEach(ReadBundledTemplates(), template =>
+        {
+            var plain = RenderTemplate(template.Template, keepOptional: true, static () => false);
+            var respelled = RenderTemplate(template.Template, keepOptional: true, static () => false, literal => Respell(literal, shift));
+            if (respelled != plain) Interlocked.Increment(ref rewritten);
+            matcher.TryMatch(Encoding.UTF8.GetBytes(plain), out var expected);
+            matcher.TryMatch(Encoding.UTF8.GetBytes(respelled), out var actual);
+            if (actual.Length != 0) Interlocked.Increment(ref resolved);
+            if (actual != expected) differences.Add($"{template.LicenseId}:{expected}->{actual}");
+        });
+
+        await Assert.That(string.Join(' ', differences.Order())).IsEqualTo("");
+        await Assert.That(resolved).IsGreaterThan(600);
+        await Assert.That(rewritten).IsGreaterThan(500);
+    }
+
+    /// <summary>Replaces every spelling in literal template text with another one of its group.</summary>
+    private static string Respell(string literal, int shift)
+    {
+        return EquivalentSpellingPattern.Replace(literal, match =>
+        {
+            var written = Regex.Replace(match.Value, @"\s+", " ");
+            var group = EquivalentSpellings.Single(group => group.Contains(written, StringComparer.OrdinalIgnoreCase));
+            return group[(Array.FindIndex(group, form => form.Equals(written, StringComparison.OrdinalIgnoreCase)) + shift) % group.Length];
+        });
+    }
+
+    private static readonly Regex EquivalentSpellingPattern = new(
+        string.Join('|', EquivalentSpellings.SelectMany(static group => group).OrderByDescending(static form => form.Length).Select(static form =>
+            (char.IsLetter(form[0]) ? @"(?<![\p{L}\p{Nd}])" : "") + Regex.Escape(form).Replace(@"\ ", @"\s+") + (char.IsLetter(form[^1]) ? @"(?![\p{L}\p{Nd}])" : ""))),
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    [Test]
+    [Arguments("the licence terms", "the license terms", true)]
+    [Arguments("the license terms", "The Licence\nterms", true)]
+    [Arguments("the license terms", "the licences terms", false)]
+    [Arguments("the license terms", "thelicence terms", false)]
+    [Arguments("the license terms", "the licenceterms", false)]
+    [Arguments("the licenses terms", "the licences terms", false)]
+    [Arguments("merchantibility is disclaimed", "MERCHANTABILITY is disclaimed", true)]
+    [Arguments("see http://example.org/a", "see https://example.org/a", true)]
+    [Arguments("see <https://example.org/a>", "see <http://example.org/a>", true)]
+    [Arguments("see http://example.org/a", "see ftp://example.org/a", false)]
+    [Arguments("see http://example.org/a", "see http://example.com/a", false)]
+    [Arguments("notice (c) holder", "notice \u00a9 holder", true)]
+    [Arguments("notice \u00a9 holder", "notice (C) holder", true)]
+    [Arguments("notice (c) 2020", "notice Copyright 2020", false)]
+    [Arguments("notice (c) holder", "notice (d) holder", false)]
+    [Arguments("five percent of it", "five per cent of it", true)]
+    [Arguments("five per cent of it", "five percent of it", true)]
+    [Arguments("five per cent of it", "five per\n  cent of it", true)]
+    [Arguments("five percent of it", "five per of it", false)]
+    [Arguments("you may sublicense it", "you may sub-license it", true)]
+    [Arguments("you may sub license it", "you may sublicense it", true)]
+    [Arguments("you may sub-license it", "you may sub license it", true)]
+    [Arguments("you may sublicense it", "you may sub-licence it", false)]
+    [Arguments("for noncommercial use", "for non-commercial use", true)]
+    [Arguments("the copyright holder may", "the copyright owner may", true)]
+    [Arguments("the copyright owner may", "the copyright\nholder may", true)]
+    [Arguments("the stake holder may", "the stake owner may", false)]
+    [Arguments("the copyright holders may", "the copyright owners may", false)]
+    [Arguments("this and that", "this & that", true)]
+    [Arguments("this & that", "this and that", true)]
+    [Arguments("this and that", "this or that", false)]
+    [Arguments("this and that", "this&that", false)]
+    [Arguments("while it lasts", "whilst it lasts", true)]
+    public async Task Match_EquivalentSpelling_IsTheSameTextOnlyAsAWholeWord(string template, string text, bool expected)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template), new("Other", "unrelated words here")]);
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(template), out _)).IsTrue();
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsEqualTo(expected);
+    }
+
     [Test]
     [Arguments("## Terms\n\ngranted to you", true)]
     [Arguments("Terms\n-----\ngranted to you", true)]
@@ -996,7 +1095,7 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     /// <summary>Writes a document from a template, using a text each variable accepts.</summary>
-    private static string RenderTemplate(string template, bool keepOptional, Func<bool> dropWhitespaceBesideRule)
+    private static string RenderTemplate(string template, bool keepOptional, Func<bool> dropWhitespaceBesideRule, Func<string, string>? rewriteLiteral = null)
     {
         var document = new StringBuilder();
         var depth = 0;
@@ -1021,7 +1120,8 @@ public sealed class SpdxLicenseTextMatcherTests
             var literal = template.AsSpan(position, end - position);
             if (followsRule && dropWhitespaceBesideRule()) literal = literal.TrimStart();
             if (precedesRule && dropWhitespaceBesideRule()) literal = literal.TrimEnd();
-            document.Append(literal);
+            if (rewriteLiteral is null) document.Append(literal);
+            else document.Append(rewriteLiteral(literal.ToString()));
         }
 
         // The original text need not satisfy the expression, so texts the expression spells out are tried after it.

@@ -55,6 +55,9 @@ public sealed class SpdxLicenseTextMatcher
     /// <remarks>That search is not counted as match work, so its cost per document character has to be bounded here.</remarks>
     private const int MaximumSecondaryAnchorLength = 64;
 
+    /// <summary>The shortest word a template is indexed by.</summary>
+    private const int MinimumAnchorLength = 4;
+
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly byte[]? templateBytes;
     private readonly TemplatePattern[] patterns;
@@ -105,20 +108,7 @@ public sealed class SpdxLicenseTextMatcher
             {
                 var anchors = FindRequiredAnchors(template.Template);
                 patterns[i] = new TemplatePattern(template.LicenseId, template.Template, anchors);
-                if (patterns[i].Anchor.Length == 0)
-                {
-                    unanchored.Add(i);
-                }
-                else
-                {
-                    if (!anchorGroups.TryGetValue(patterns[i].Anchor, out var indexes))
-                    {
-                        indexes = [];
-                        anchorGroups.Add(patterns[i].Anchor, indexes);
-                    }
-
-                    indexes.Add(i);
-                }
+                AddAnchors(anchorGroups, unanchored, i, anchors.Primary);
             }
             catch (ArgumentException exception)
             {
@@ -167,20 +157,7 @@ public sealed class SpdxLicenseTextMatcher
             {
                 var anchors = FindRequiredAnchorsUtf8(templateBytes.AsSpan(template.Offset, template.Length));
                 patterns[i] = new TemplatePattern(template.LicenseId, template.Offset, template.Length, anchors);
-                if (patterns[i].Anchor.Length == 0)
-                {
-                    unanchored.Add(i);
-                }
-                else
-                {
-                    if (!anchorGroups.TryGetValue(patterns[i].Anchor, out var indexes))
-                    {
-                        indexes = [];
-                        anchorGroups.Add(patterns[i].Anchor, indexes);
-                    }
-
-                    indexes.Add(i);
-                }
+                AddAnchors(anchorGroups, unanchored, i, anchors.Primary);
             }
             catch (ArgumentException exception)
             {
@@ -428,8 +405,29 @@ public sealed class SpdxLicenseTextMatcher
     private static RequiredAnchors FindRequiredAnchors(ReadOnlySpan<char> template)
     {
         SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary, out var requiredLength);
+        // A document may write a required word in an equivalent spelling, so the anchor is any one of them.
+        var primaries = primary.Length == 0 ? [] : SpdxLicenseTextEquivalents.GetSelectingWords(primary, MinimumAnchorLength);
+        var secondaries = secondary.Length == 0 ? [] : SpdxLicenseTextEquivalents.GetSelectingWords(secondary, MinimumAnchorLength);
         // The start of a required word is required too, so a shortened anchor still never hides a match.
-        return new RequiredAnchors(primary, secondary.Length > MaximumSecondaryAnchorLength ? secondary[..MaximumSecondaryAnchorLength] : secondary, requiredLength);
+        if (secondary.Length > MaximumSecondaryAnchorLength) secondaries = [secondary[..MaximumSecondaryAnchorLength]];
+
+        return new RequiredAnchors(primaries, secondaries, requiredLength);
+    }
+
+    /// <summary>Registers a template under each word that selects it, or as one every document is matched against.</summary>
+    private static void AddAnchors(Dictionary<string, List<int>> anchorGroups, List<int> unanchored, int patternIndex, string[] anchors)
+    {
+        if (anchors.Length == 0) unanchored.Add(patternIndex);
+        foreach (var anchor in anchors)
+        {
+            if (!anchorGroups.TryGetValue(anchor, out var indexes))
+            {
+                indexes = [];
+                anchorGroups.Add(anchor, indexes);
+            }
+
+            indexes.Add(patternIndex);
+        }
     }
 
     private static RequiredAnchors FindRequiredAnchorsUtf8(ReadOnlySpan<byte> template)
@@ -488,14 +486,24 @@ public sealed class SpdxLicenseTextMatcher
         }
     }
 
-    private readonly record struct RequiredAnchors(string Primary, string Secondary, int RequiredLength);
+    private static bool ContainsAny(ReadOnlySpan<char> foldedText, string[] words)
+    {
+        foreach (var word in words)
+        {
+            if (foldedText.IndexOf(word) >= 0) return true;
+        }
+
+        return false;
+    }
+
+    private readonly record struct RequiredAnchors(string[] Primary, string[] Secondary, int RequiredLength);
 
     private sealed class TemplatePattern
     {
         private readonly string? template;
         private readonly int templateOffset;
         private readonly int templateLength;
-        private readonly string secondaryAnchor;
+        private readonly string[] secondaryAnchors;
         private SpdxLicenseTemplateProgram? program;
         private SpdxLicenseTemplateProgram? containedProgram;
 
@@ -503,8 +511,7 @@ public sealed class SpdxLicenseTextMatcher
         {
             LicenseId = licenseId;
             this.template = template;
-            Anchor = anchors.Primary;
-            secondaryAnchor = anchors.Secondary;
+            secondaryAnchors = anchors.Secondary;
             RequiredLength = anchors.RequiredLength;
         }
 
@@ -513,20 +520,18 @@ public sealed class SpdxLicenseTextMatcher
             LicenseId = licenseId;
             this.templateOffset = templateOffset;
             this.templateLength = templateLength;
-            Anchor = anchors.Primary;
-            secondaryAnchor = anchors.Secondary;
+            secondaryAnchors = anchors.Secondary;
             RequiredLength = anchors.RequiredLength;
         }
 
         public string LicenseId { get; }
-        public string Anchor { get; }
         public int RequiredLength { get; }
 
         /// <summary>Matches the document, or with <paramref name="contained"/> a part of it, against the template.</summary>
         public bool IsMatch(ReadOnlySpan<char> foldedText, byte[]? templateBytes, bool contained, out bool exhausted)
         {
             exhausted = false;
-            if (secondaryAnchor.Length != 0 && foldedText.IndexOf(secondaryAnchor) < 0) return false;
+            if (secondaryAnchors.Length != 0 && !ContainsAny(foldedText, secondaryAnchors)) return false;
             ref var slot = ref contained ? ref containedProgram : ref program;
             var current = Volatile.Read(ref slot);
             if (current is null)

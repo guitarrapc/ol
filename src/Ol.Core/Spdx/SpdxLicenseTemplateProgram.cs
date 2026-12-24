@@ -220,7 +220,50 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <summary>Compiles literal template text with SPDX's whitespace- and quotation-insensitive comparison.</summary>
     private static void AddLiteral(List<Node> nodes, StringBuilder literals, ReadOnlySpan<char> literal)
     {
-        var tokens = new LiteralTokenizer(literal);
+        var start = 0;
+        for (var position = 0; position < literal.Length;)
+        {
+            if (!SpdxLicenseTextEquivalents.TryFindAt(literal, position, out var group, out var length))
+            {
+                position++;
+                continue;
+            }
+
+            AddLiteral(nodes, literals, literal, start, position);
+            nodes.Add(CreateEquivalent(group, literals));
+            position += length;
+            start = position;
+        }
+
+        AddLiteral(nodes, literals, literal, start, literal.Length);
+    }
+
+    /// <summary>Compiles one spelling into the alternatives the SPDX matching guidelines make equivalent to it.</summary>
+    private static Node CreateEquivalent(int group, StringBuilder literals)
+    {
+        var forms = SpdxLicenseTextEquivalents.GetForms(group);
+        var branches = new Node[forms.Length];
+        for (var index = 0; index < forms.Length; index++)
+        {
+            var words = forms[index].Split(' ');
+            var nodes = new Node[(words.Length * 2) - 1];
+            for (var word = 0; word < words.Length; word++)
+            {
+                if (word != 0) nodes[(word * 2) - 1] = Node.Run(CharacterClass.Whitespace, 1);
+                nodes[word * 2] = Node.Text(literals.Length, words[word].Length);
+                literals.Append(words[word]);
+            }
+
+            branches[index] = nodes.Length == 1 ? nodes[0] : Node.Sequence(nodes);
+        }
+
+        return Node.Equivalent(group, branches);
+    }
+
+    /// <summary>Compiles a part of a literal, reading the characters beside the part to decide which whitespace is required.</summary>
+    private static void AddLiteral(List<Node> nodes, StringBuilder literals, ReadOnlySpan<char> literal, int start, int end)
+    {
+        var tokens = new LiteralTokenizer(literal, start, end);
         while (tokens.Read())
         {
             switch (tokens.Kind)
@@ -532,6 +575,9 @@ internal sealed class SpdxLicenseTemplateProgram
         public static Node Run(CharacterClass value, int minimum) => new(NodeKind.Run, minimum, int.MaxValue, value, null);
         public static Node Sequence(Node[] children) => new(NodeKind.Sequence, 0, 0, null, children);
         public static Node Alternation(Node[] children) => new(NodeKind.Alternation, 0, 0, null, children);
+
+        /// <summary>An alternation of the forms of one equivalent spelling, whose group is <c>First</c> minus one.</summary>
+        public static Node Equivalent(int group, Node[] children) => new(NodeKind.Alternation, group + 1, 0, null, children);
         public static Node Repeat(Node child, int minimum, int maximum) => new(NodeKind.Repeat, minimum, maximum, null, [child]);
     }
 
@@ -637,10 +683,16 @@ internal sealed class SpdxLicenseTemplateProgram
     }
 
     /// <summary>Divides literal template text into the units a document is compared with.</summary>
-    private ref struct LiteralTokenizer(ReadOnlySpan<char> literal)
+    private ref struct LiteralTokenizer(ReadOnlySpan<char> literal, int start, int end)
     {
         private readonly ReadOnlySpan<char> literal = literal;
-        private int index;
+        private readonly int end = end;
+        private int index = start;
+
+        public LiteralTokenizer(ReadOnlySpan<char> literal)
+            : this(literal, 0, literal.Length)
+        {
+        }
 
         public TokenKind Kind { get; private set; }
         public int Start { get; private set; }
@@ -709,13 +761,13 @@ internal sealed class SpdxLicenseTemplateProgram
 
         public bool Read()
         {
-            if (index >= literal.Length) return false;
+            if (index >= end) return false;
             Start = index;
             var kind = Classify(literal[index++]);
             Required = true;
             if (kind == CharacterKind.Whitespace)
             {
-                while (index < literal.Length && Classify(literal[index]) == CharacterKind.Whitespace) index++;
+                while (index < end && Classify(literal[index]) == CharacterKind.Whitespace) index++;
                 Kind = TokenKind.Whitespace;
                 Required = Start > 0
                     && index < literal.Length
@@ -724,12 +776,12 @@ internal sealed class SpdxLicenseTemplateProgram
             }
             else if (kind == CharacterKind.Quotation)
             {
-                while (index < literal.Length && Classify(literal[index]) == CharacterKind.Quotation) index++;
+                while (index < end && Classify(literal[index]) == CharacterKind.Quotation) index++;
                 Kind = TokenKind.Quotation;
             }
             else
             {
-                while (index < literal.Length && Classify(literal[index]) <= CharacterKind.Other) index++;
+                while (index < end && Classify(literal[index]) <= CharacterKind.Other) index++;
                 Kind = TokenKind.Text;
             }
 
@@ -885,7 +937,9 @@ internal sealed class SpdxLicenseTemplateProgram
                     for (var index = 0; index < children.Length && count != 0; index++) count = Apply(in children[index], start, count);
                     return count;
                 case NodeKind.Alternation:
-                    return ApplyAlternation(node.Children!, start, count);
+                    return node.First != 0 && TryApplyEquivalent(SpdxLicenseTextEquivalents.GetForms(node.First - 1), start, count, out var reached)
+                        ? reached
+                        : ApplyAlternation(node.Children!, start, count);
                 case NodeKind.Repeat:
                     return ApplyRepeat(in node, start, count);
                 case NodeKind.Text:
@@ -1000,6 +1054,60 @@ internal sealed class SpdxLicenseTemplateProgram
             while (end < text.Length && value.Contains(text[end])) end++;
             Work += end - position;
             return end;
+        }
+
+        /// <summary>Applies the forms of one equivalent spelling to a few positions without copying the set for each form.</summary>
+        /// <remarks>
+        /// A word of literal text is reached from one position, or from the few a run of whitespace leaves, so
+        /// this is the common case. It reaches exactly the positions the alternation of the forms reaches: a form
+        /// begins with a character that is not whitespace, so whitespace inside it is always consumed whole.
+        /// </remarks>
+        /// <returns><see langword="false" /> when the set is too large, and the alternation has to be applied instead.</returns>
+        private bool TryApplyEquivalent(string[] forms, int start, int count, out int reached)
+        {
+            const int maximumPositions = 8;
+            reached = 0;
+            var range = ranges[start];
+            var last = Math.Min(range.End, text.Length - 1);
+            if (count != 1 || last - range.Start >= maximumPositions) return false;
+            Span<int> ends = stackalloc int[last > range.Start ? maximumPositions * forms.Length : forms.Length];
+            var found = 0;
+            for (var position = range.Start; position <= last; position++)
+            {
+                var first = text[position];
+                foreach (var form in forms)
+                {
+                    if (form[0] != first) continue;
+                    var index = position + 1;
+                    var matched = true;
+                    for (var offset = 1; offset < form.Length && matched; offset++)
+                    {
+                        if (form[offset] == ' ')
+                        {
+                            var run = index;
+                            while (index < text.Length && char.IsWhiteSpace(text[index])) index++;
+                            matched = index != run;
+                        }
+                        else
+                        {
+                            matched = index < text.Length && text[index++] == form[offset];
+                        }
+                    }
+
+                    Work += index - position;
+                    if (matched) ends[found++] = index;
+                }
+            }
+
+            Work += last - range.Start + 1;
+            if (found == 0) return true;
+            ends = ends[..found];
+            if (found > 1) ends.Sort();
+            var output = start + count;
+            var written = 0;
+            foreach (var end in ends) Emit(output, ref written, end, end);
+            reached = Replace(start, count, written);
+            return true;
         }
 
         private int ApplyAlternation(Node[] branches, int start, int count)

@@ -250,7 +250,7 @@ The work limit counts character and position steps, never elapsed time, so the r
 
 A variable's `match` expression may use literals, escapes, `.`, character classes, groups, alternation, and quantifiers. Anchors, look-around, backreferences, every group form other than `(...)` and `(?:...)`, character-class subtraction, every escaped word character other than `\s \S \d \D \w \W \n \r \t \f \v`, and nesting deeper than 64 levels (of groups, or of optional rules) are rejected when the matcher is constructed, and `ol spdx update` rejects a corpus containing them before installing it, because approximating one would silently change what a template accepts. A `match` expression is read as the regular language it denotes. .NET's regex engines disagree with each other, and with that reading, on some repeated groups that can match the empty string, so they are the reference only outside those.
 
-The anchor index is only a filter: a template the matcher would accept must always be selected as a candidate. An anchor is therefore a word the template requires with a non-word character or a document edge required on both sides. A word next to an optional rule or a variable is not an anchor, because the whitespace separating them is insignificant and the document may write the word joined to what the rule matched (`1Redistributions` for a numbered clause). Lesson learned: the anchor finder and the matcher were once two separate readings of the template, and they disagreed in exactly such places, so some documents that matched a template were never offered to it. Both now read the template through one tokenizer, and a test sweeps every bundled template with its optional parts and whitespace omitted to confirm that selection never hides a match.
+The anchor index is only a filter: a template the matcher would accept must always be selected as a candidate. An anchor is therefore a word the template requires with a non-word character or a document edge required on both sides. A word next to an optional rule or a variable is not an anchor, because the whitespace separating them is insignificant and the document may write the word joined to what the rule matched (`1Redistributions` for a numbered clause). Lesson learned: the anchor finder and the matcher were once two separate readings of the template, and they disagreed in exactly such places, so some documents that matched a template were never offered to it. Both now read the template through one tokenizer, and a test sweeps every bundled template with its optional parts and whitespace omitted to confirm that selection never hides a match. A required word that has an [equivalent spelling](#contract-spdx-license-text-equivalents) selects its template by every spelling: the document may write `licence` where the template requires `license`, so the template is indexed under both, and under the longest word of a spelling that has several words.
 
 A character class is normalized when the template is compiled into sorted, non-overlapping ranges of folded characters, so testing one document character costs the same however many items or repetitions the class was written with, and the counted work stays proportional to the work done.
 
@@ -267,6 +267,18 @@ Marks that present a license text without being part of it are not compared. The
 - **Markdown headings and bold.** `#` or `##` at the start of a word, and `**`. The guidelines do not mention them, so this is a decision of Ol. It is taken because the `FSL` and `PolyForm` templates require their heading marks literally, which made a document with a different heading level fail its own template. SPDX's own `tools-java` also skips these marks when they stand alone as a token.
 
 A single `*`, a list bullet, a `#` inside a word as in a URL fragment, and every other punctuation character are compared as before. A variable's `match` expression sees whitespace where a mark stood, so an expression that demands a mark never matches; no bundled template has one.
+
+<a id="contract-spdx-license-text-equivalents"></a>
+
+Spellings that the SPDX matching guidelines make equivalent compare equal in literal template text, whichever of them the template or the document uses:
+
+- **Varietal word spellings.** Every group of the guidelines' equivalent-words list, such as `license` and `licence`, `sublicense`, `sub-license` and `sub license`, `copyright holder` and `copyright owner`, or `and` and `&`.
+- **URL scheme.** `http://` and `https://`.
+- **Copyright symbol.** `(c)` and `©`.
+
+A spelling is equivalent only as a whole word, so `licenses` is not `licences` and `ftp://` is not `http://`; the list has no plural forms, and none are derived. The guidelines also make the word `Copyright` equivalent to the two symbols. That is not implemented, because a template that requires `Copyright (c)` would then accept `(c) (c)`. The document is not rewritten, so a variable's `match` expression still sees the spelling the document used.
+
+Lesson learned: before this, a bundled text with `http://` changed to `https://`, `(c)` to `©`, or one listed word to its other spelling failed its own template, and for six of them a shorter template then resolved the document alone (`OpenSSL` as `SSLeay-standalone`, `OLDAP-2.0` as `Plexus`, `FSL-1.1-MIT` as `MIT`, `Sleepycat` as `BSD-3-Clause`, and `Caldera` as `Caldera-no-preamble` twice). A test now respells every bundled text and requires the answer of the text as published.
 
 <a id="contract-spdx-license-text-single-answer"></a>
 

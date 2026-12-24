@@ -187,11 +187,12 @@ internal sealed class SpdxLicenseTemplateProgram
         _ = ParseExpression(expression, new StringBuilder());
     }
 
-    /// <summary>Writes the case-, quotation- and dash-insensitive form of a document that programs compare against.</summary>
-    /// <remarks>The result keeps one character per input character. The SPDX matching guidelines treat every variation of quotation marks as equivalent, and every variation of a dash.</remarks>
+    /// <summary>Writes the case-, quotation-, dash- and presentation-insensitive form of a document that programs compare against.</summary>
+    /// <remarks>The result keeps one character per input character. The SPDX matching guidelines treat every variation of quotation marks as equivalent, and every variation of a dash. <see cref="SpdxLicenseTextPresentation"/> decides which marks are not text.</remarks>
     public static void Fold(ReadOnlySpan<char> text, Span<char> destination)
     {
         for (var index = 0; index < text.Length; index++) destination[index] = Fold(text[index]);
+        SpdxLicenseTextPresentation.EraseDocumentMarks(destination[..text.Length]);
     }
 
     /// <summary>Matches a complete document already converted by <see cref="Fold(ReadOnlySpan{char}, Span{char})"/>.</summary>
@@ -551,7 +552,7 @@ internal sealed class SpdxLicenseTemplateProgram
 
         public PartKind Kind { get; private set; }
 
-        /// <summary>Gets the literal text, or the body of a variable rule.</summary>
+        /// <summary>Gets the literal text without its presentation marks, or the body of a variable rule.</summary>
         public ReadOnlySpan<char> Text { get; private set; }
 
         /// <summary>Gets the number of optional rules open around the current part.</summary>
@@ -579,7 +580,7 @@ internal sealed class SpdxLicenseTemplateProgram
             if (literalLength != 0)
             {
                 Kind = PartKind.Literal;
-                Text = template.Slice(position, literalLength);
+                Text = SpdxLicenseTextPresentation.EraseTemplateMarks(template.Slice(position, literalLength));
                 StartsTemplate = position == 0;
                 position += literalLength;
                 EndsTemplate = position == template.Length;

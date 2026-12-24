@@ -596,6 +596,8 @@ public sealed class SpdxLicenseTextMatcherTests
             string[] values = ["", "a", "b", "-", "[", "a]", "a1b", expression, .. Enumerable.Range(0, 4).Select(_ => string.Concat(Enumerable.Range(0, random.Next(5)).Select(_ => alphabet[random.Next(alphabet.Length)])))];
             foreach (var value in values)
             {
+                // Presentation marks are not text here by design, unlike in .NET.
+                if (value.Contains("**") || value.Contains("---") || value.Contains("___")) continue;
                 if (MatchesVariable(matcher, value) != reference.IsMatch(value)) differences.Add($"{expression} on '{value}'");
             }
         }
@@ -813,6 +815,115 @@ public sealed class SpdxLicenseTextMatcherTests
         // StandardML-NJ is the deprecated identifier of the same license, and its template requires more of the same text.
         await Assert.That(string.Join(' ', wrong.Distinct().Order())).IsEqualTo("SMLNJ->StandardML-NJ");
         await Assert.That(resolved).IsGreaterThan(0);
+    }
+
+    [Test]
+    [Arguments("heading")]
+    [Arguments("deeper headings")]
+    [Arguments("underline")]
+    [Arguments("bold")]
+    [Arguments("bold heading")]
+    [Arguments("// ")]
+    [Arguments("# ")]
+    [Arguments("; ")]
+    [Arguments("-- ")]
+    [Arguments("block comment")]
+    public async Task Match_EveryBundledTextInAnotherPresentation_ResolvesWhatThePlainTextResolves(string presentation)
+    {
+        var differences = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var resolved = 0;
+        var matcher = CreateBundledMatcher();
+        Parallel.ForEach(ReadBundledTemplates(), template =>
+        {
+            var text = RenderTemplate(template.Template, keepOptional: true, static () => false);
+            matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var expected);
+            matcher.TryMatch(Encoding.UTF8.GetBytes(Present(text, presentation)), out var actual);
+            if (actual.Length != 0) Interlocked.Increment(ref resolved);
+            if (actual != expected) differences.Add($"{template.LicenseId}:{expected}->{actual}");
+        });
+
+        await Assert.That(string.Join(' ', differences.Order())).IsEqualTo("");
+        await Assert.That(resolved).IsGreaterThan(600);
+    }
+
+    /// <summary>Writes a license text in another presentation that leaves its words alone.</summary>
+    private static string Present(string text, string presentation)
+    {
+        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Trim('\n').Split('\n');
+        var title = Array.FindIndex(lines, static line => line.Any(char.IsLetter));
+        switch (presentation)
+        {
+            case "heading":
+                lines[title] = "# " + lines[title].Trim();
+                break;
+            case "deeper headings":
+                lines = [.. lines.Select(static line => Regex.Replace(line, @"^(\s*#+)(?=\s)", "$1#"))];
+                break;
+            case "underline":
+                lines[title] += "\n=====";
+                break;
+            case "bold":
+                lines[title] = $"**{lines[title].Trim()}**";
+                break;
+            case "bold heading":
+                lines[title] = $"## **{lines[title].Trim()}**";
+                break;
+            case "block comment":
+                return "/*\n * " + string.Join("\n * ", lines) + "\n */\n";
+            default:
+                return presentation + string.Join("\n" + presentation, lines) + "\n";
+        }
+
+        return string.Join('\n', lines);
+    }
+
+    [Test]
+    [Arguments("## Terms\n\ngranted to you", true)]
+    [Arguments("Terms\n-----\ngranted to you", true)]
+    [Arguments("Terms\n--\ngranted to you", false)]
+    [Arguments("Terms\n111\ngranted to you", false)]
+    [Arguments("Terms\n...\ngranted to you", false)]
+    [Arguments("##Terms granted to you", true)]
+    [Arguments("Terms# granted to you", false)]
+    [Arguments("(#Terms granted to you", false)]
+    [Arguments("Terms *granted* to you", false)]
+    [Arguments("Terms **granted** to you", true)]
+    [Arguments("Terms **not** granted to you", false)]
+    [Arguments("Terms gran**ted** to you", false)]
+    [Arguments("//Terms\n//granted to you", true)]
+    [Arguments("// Terms\n//\n\n  // granted to you", true)]
+    [Arguments("// Terms\r\n// granted to you\r\n", true)]
+    [Arguments("// Terms\ngranted to you", false)]
+    [Arguments("Terms\n// granted to you", false)]
+    [Arguments("// Terms\n; granted to you", false)]
+    [Arguments("////////////\n// Terms\n// granted to you\n////////////", true)]
+    [Arguments("// # Terms\n// granted to you", true)]
+    [Arguments("/* Terms granted to you */", true)]
+    [Arguments("/**\n * Terms\n * granted to you\n **/", true)]
+    [Arguments("/*\n * Terms\n * granted to you\n */\n", true)]
+    [Arguments("/*\n * Terms\n granted to you\n */", false)]
+    [Arguments("/* Terms\n * granted to you", false)]
+    [Arguments("/*/ Terms granted to you", false)]
+    [Arguments("**Terms granted to you**", true)]
+    [Arguments(" * Terms\n * granted to you", true)]
+    [Arguments("Terms\ngranted to you */", false)]
+    public async Task Match_PresentationMark_IsIgnoredOnlyWhereItCannotBeText(string text, bool expected)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", "Terms granted to you")]);
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("## Terms **granted** to you ----")]
+    [Arguments("<<beginOptional>>#<<endOptional>> Terms granted to you <<beginOptional>>====<<endOptional>>")]
+    public async Task Match_PresentationMarkInTheTemplate_IsNotRequiredOfTheDocument(string template)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template)]);
+
+        await Assert.That(matcher.TryMatch("Terms granted to you"u8, out _)).IsTrue();
+        await Assert.That(matcher.TryMatch("### Terms **granted** to you\n===="u8, out _)).IsTrue();
+        await Assert.That(matcher.TryMatch("### Terms **refused** to you\n===="u8, out _)).IsFalse();
     }
 
     [Test]

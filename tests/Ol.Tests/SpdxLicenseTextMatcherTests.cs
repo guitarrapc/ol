@@ -1504,6 +1504,54 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
+    // The other license is not reproduced completely enough for its template, so only the URL names a license.
+    [Arguments("the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the", false)]
+    // Fifteen words of it are not a passage.
+    [Arguments("the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of", true)]
+    // Text of no license leaves the declaration alone.
+    [Arguments("The names of the authors are listed in the file that is part of every source distribution of this product", true)]
+    public async Task Match_DeclaredUrlAndPassageOfAnotherLicense_ResolvesNothing(string other, bool expected)
+    {
+        var matcher = CreateUrlAwareMatcher();
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(ApacheNotice + "\n\n" + other), out var after)).IsEqualTo(expected);
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(other + "\n\n" + ApacheNotice), out var before)).IsEqualTo(expected);
+        await Assert.That(after).IsEqualTo(expected ? "Apache-2.0" : string.Empty);
+        await Assert.That(before).IsEqualTo(after);
+    }
+
+    [Test]
+    public async Task Match_DeclaredUrlAndPassageOfTheSameLicense_ResolvesThatLicense()
+    {
+        // The document stops before the end of the text, so the template does not match and the URL decides.
+        var matcher = CreateUrlAwareMatcher();
+        var text = "See https://opensource.org/license/mit/ for the full text.\n\n" + CoreFxMit[..(CoreFxMit.Length / 2)];
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId, out var kind)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("MIT");
+        await Assert.That(kind).IsEqualTo(SpdxLicenseTextMatchKind.DeclaredUrl);
+    }
+
+    [Test]
+    [Arguments("Apache-2.0", "MIT")]
+    [Arguments("Apache-2.0", "BSD-3-Clause")]
+    [Arguments("Unlicense", "MIT")]
+    [Arguments("Unlicense", "GPL-3.0-only")]
+    public async Task Match_BundledTextNamingItsOwnUrlWithAnotherBundledText_ResolvesNothing(string firstLicenseId, string secondLicenseId)
+    {
+        // The first text contains the URL SPDX publishes for it, which is no statement that the second one does not apply.
+        var templates = ReadBundledTemplates();
+        var first = RenderTemplate(templates.Single(template => template.LicenseId == firstLicenseId).Template, keepOptional: true, static () => false);
+        var second = RenderTemplate(templates.Single(template => template.LicenseId == secondLicenseId).Template, keepOptional: true, static () => false);
+        var matcher = SpdxData.Load(null).Matcher;
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(first), out var alone)).IsTrue();
+        await Assert.That(alone).IsEqualTo(firstLicenseId);
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(first + "\n\n" + second), out _)).IsFalse();
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(second + "\n\n" + first), out _)).IsFalse();
+    }
+
+    [Test]
     public async Task Match_TwoDeclaredUrlsNamingDifferentLicenses_ResolvesNothing()
     {
         var matcher = CreateUrlAwareMatcher();

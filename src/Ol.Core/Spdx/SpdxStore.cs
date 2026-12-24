@@ -45,6 +45,16 @@ public static class SpdxStore
             {
                 throw new InvalidDataException("SPDX license-text corpus version does not match licenses.json.");
             }
+
+            try
+            {
+                using var corpusStream = new MemoryStream(corpus, writable: false);
+                _ = SpdxLicenseTextCorpus.LoadMatcher(corpusStream, new SpdxLicenseIndex([], []));
+            }
+            catch (ArgumentException exception)
+            {
+                throw new InvalidDataException("SPDX license-text corpus contains a template this version cannot match.", exception);
+            }
         }
 
         var versionDirectory = Path.Combine(root, version);

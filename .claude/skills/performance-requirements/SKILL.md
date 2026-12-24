@@ -38,15 +38,17 @@ For component and dependency-edge accumulation during inventory ingestion, rent 
 
 Never let pooled storage escape into the owned report: do not expose pooled arrays from `ScanReport`, `ScanComponent`, or license-candidate results. Copy out with `ToArray()` over the used range.
 
-### 3. The Two Pooled Owners
+### 3. The Three Pooled Owners
 
-`dotnet-performance-discipline` ranks a type that owns a rental as the last resort. This repository has exactly two, and both need their justification kept current.
+`dotnet-performance-discipline` ranks a type that owns a rental as the last resort. This repository has exactly three, and each needs its justification kept current.
 
 **`Ol.Core.Reporting.DependencyRootPaths`** holds the three buffers one report's path resolution produces: the occurrence predecessors, the reached occurrence per component, and the identity index that locates a reported component in the inventory. The justification is that `DependencyPathResolver.BuildRootPaths` already rents and returns every buffer that stays inside it, so these three — precisely the ones that outlive the call in its return value — were the only unpooled state in the resolver.
 
 It is a `ref struct`, and that is the point: the compiler refuses to let it reach a field, a closure, or the far side of an `await`, so the scope cannot leak by construction rather than by review. The four report paths that build it own the scope. `CheckCommands`, `SarifRenderer` and the scan report's text unresolved section use `using`; the Markdown unresolved section uses `try`/`finally` instead, because it builds the scope on the first row that needs one. A report with nothing to explain must still rent nothing, which the text section now gets from the count that precedes it: the pass that decides whether the section exists at all also sizes its row memo, so both rentals stay behind the same guard. Access after disposal throws, and `tests/Ol.Tests/DependencyRootPathsTests.cs` proves it — in synchronous helpers, because a `ref struct` cannot live in an async method.
 
 **`Ol.Internals.PooledStreamBufferWriter`** owns the growable byte buffer that batches one rendered report into its output stream. It has to be a class: the renderers take `IBufferWriter<byte>`, and a type reached through an interface cannot be a `ref struct`. Its rental lasts one render and is returned by `Dispose`, which flushes first and drops the field before returning, so a later write rents afresh rather than scribbling on recycled storage. All three writers create it with `using`.
+
+**`SpdxLicenseTemplateProgram.Matcher`** holds the position sets of one template match as a stack inside one growable buffer. Every operation of the match reads and replaces those sets, so the buffer has to outlive each call while still belonging to one match. It is a private `ref struct` created with `using` in a single method, so nothing outside that method can observe it after disposal.
 
 **Prefer a `ref struct` for a new owner.** Fall back to a class only when the type must be reached through an interface, or when a rental genuinely has to cross an `await`. Do not add another owner without the same kind of justification, and without a regression test proving that a disposed owner does not read storage the pool has re-handed.
 

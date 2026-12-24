@@ -783,6 +783,95 @@ public sealed class SpdxLicenseTextMatcherTests
         await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(first + "\n\n" + second), out _)).IsFalse();
     }
 
+    private const string PassageTemplate = """
+        <<var;name="copyright";original="Copyright (c) <year> <owner>";match=".{0,5000}">>
+
+        Anyone may use this work for any purpose provided that this notice stays on every copy of the work.
+        """;
+
+    private const string PassageOtherTemplate = """
+        You must not sell the program, and you must give every recipient the complete corresponding source code
+        together with a written offer that stays valid for three full years after the day of the last delivery.
+        """;
+
+    [Test]
+    // Sixteen words another license has as its text, in front of the complete text of the license that matched.
+    [Arguments("you must give every recipient the complete corresponding source code together with a written offer that", false)]
+    // The words may be wrapped and punctuated differently.
+    [Arguments("You must give every recipient\nthe complete corresponding source code; together with a written offer -- that stays", false)]
+    // Fifteen words are not a passage.
+    [Arguments("you must give every recipient the complete corresponding source code together with a written offer", true)]
+    // The same words in another order are text of no license.
+    [Arguments("every recipient you must give the complete corresponding source code together with a written offer that stays", true)]
+    // A long notice that is text of no license is still a notice.
+    [Arguments("Copyright 2020 Example. This package holds the reference implementation and was written by many people over many years of careful work.", true)]
+    // The matched license's own words are never a passage of another license.
+    [Arguments("this notice stays on every copy of the work", true)]
+    public async Task Match_PassageOfAnotherLicenseInFrontOfTheMatchedText_ResolvesNothing(string preface, bool expected)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", PassageTemplate), new("Other", PassageOtherTemplate)]);
+        const string text = "Anyone may use this work for any purpose provided that this notice stays on every copy of the work.";
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes("Copyright (c) 2020 Example\n\n" + text), out _)).IsTrue();
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(preface + "\n\n" + text), out _)).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task Match_PassageOfAnotherLicenseAtAnyWordOffset_ResolvesNothing()
+    {
+        // Only some runs of words are tested for every document, so the passage is moved across all of them.
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", PassageTemplate), new("Other", PassageOtherTemplate)]);
+        const string text = "Anyone may use this work for any purpose provided that this notice stays on every copy of the work.";
+        const string passage = "you must give every recipient the complete corresponding source code together with a written offer that";
+        var shortened = passage[..passage.LastIndexOf(' ')];
+        var wrong = new List<string>();
+        for (var explained = 0; explained <= 2; explained++)
+        {
+            for (var unexplained = 0; unexplained <= 26; unexplained++)
+            {
+                var front = string.Concat(Enumerable.Repeat("anyone may use this work ", explained)) + string.Concat(Enumerable.Range(0, unexplained).Select(static index => $"filler{index} "));
+                if (matcher.TryMatch(Encoding.UTF8.GetBytes(front + passage + "\n\n" + text), out _)) wrong.Add($"resolved {explained}/{unexplained}");
+                if (!matcher.TryMatch(Encoding.UTF8.GetBytes(front + shortened + "\n\n" + text), out _)) wrong.Add($"unresolved {explained}/{unexplained}");
+            }
+        }
+
+        await Assert.That(wrong).IsEmpty();
+    }
+
+    [Test]
+    public async Task Match_PassageSharedWithTheMatchedLicense_ResolvesThatLicense()
+    {
+        // Both licenses state the same sentence, so the sentence does not say that the other one applies.
+        const string shared = "the work is provided as it is and without any warranty of any kind whether express or implied at all";
+        var matcher = new SpdxLicenseTextMatcher(
+            "test",
+            [
+                new("Example", "<<var;name=\"notice\";original=\"notice\";match=\".{0,5000}\">> Anyone may use this work. " + shared),
+                new("Other", "Nobody may sell this work without a written permission of the author. " + shared),
+            ]);
+
+        var matched = matcher.TryMatch(Encoding.UTF8.GetBytes(shared + "\n\nAnyone may use this work. " + shared), out var resolved);
+
+        await Assert.That(matched).IsTrue();
+        await Assert.That(resolved).IsEqualTo("Example");
+    }
+
+    [Test]
+    [Arguments("FSL-1.1-MIT")]
+    [Arguments("Sleepycat")]
+    [Arguments("Caldera")]
+    public async Task Match_BundledTextThatItsOwnTemplateRejects_DoesNotResolveAShorterLicense(string licenseId)
+    {
+        // A sentence in front makes the text fail its own template, while a shorter template still accepts
+        // the document through its leading variable. What that variable accepted is text of the longer license.
+        var text = RenderTemplate(ReadBundledTemplates().Single(template => template.LicenseId == licenseId).Template, keepOptional: true, static () => false);
+        var matcher = CreateBundledMatcher();
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var resolved)).IsTrue();
+        await Assert.That(resolved).IsEqualTo(licenseId);
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes("This file states the terms for the whole package.\n\n" + text), out _)).IsFalse();
+    }
+
     [Test]
     [Arguments("MIT")]
     [Arguments("ISC")]

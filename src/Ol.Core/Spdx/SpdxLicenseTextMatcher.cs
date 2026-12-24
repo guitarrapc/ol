@@ -2,6 +2,7 @@
 
 using System.Buffers;
 using System.Collections.Frozen;
+using System.Runtime.InteropServices;
 
 namespace Ol.Core.Spdx;
 
@@ -65,6 +66,8 @@ public sealed class SpdxLicenseTextMatcher
     private readonly int[] unanchoredPatternIndexes;
     private readonly int maximumTextBytes;
     private readonly SpdxLicenseIndex? licenseIndex;
+    private ulong[]? passages;
+    private Func<ulong[]>? readPassages;
 
     /// <summary>Initializes an immutable matcher for one versioned SPDX template corpus.</summary>
     /// <remarks>
@@ -250,6 +253,8 @@ public sealed class SpdxLicenseTextMatcher
         var visited = ArrayPool<bool>.Shared.Rent(patterns.Length);
         visited.AsSpan(0, patterns.Length).Clear();
         var rentedText = ArrayPool<char>.Shared.Rent(text.Length);
+        // A word has at least one character and a separator, so its two bounds never outnumber the characters by more than one.
+        var wordBounds = ArrayPool<int>.Shared.Rent(text.Length + 1);
         try
         {
             var foldedText = rentedText.AsSpan(0, text.Length);
@@ -258,11 +263,18 @@ public sealed class SpdxLicenseTextMatcher
             var best = -1;
             var tied = false;
             var wordStart = 0;
+            var boundCount = 0;
             // Anchors are folded like the document, so the index never drops a template the match would accept.
             for (var index = 0; index <= foldedText.Length; index++)
             {
                 if (index < foldedText.Length && SpdxLicenseTemplateProgram.IsWordPart(foldedText[index])) continue;
                 var word = foldedText[wordStart..index];
+                if (word.Length != 0)
+                {
+                    wordBounds[boundCount++] = wordStart;
+                    wordBounds[boundCount++] = index;
+                }
+
                 if (word.Length >= 4 && lookup.TryGetValue(word, out var candidateIndexes))
                 {
                     for (var candidateIndex = 0; candidateIndex < candidateIndexes.Length; candidateIndex++)
@@ -284,12 +296,13 @@ public sealed class SpdxLicenseTextMatcher
             }
 
             if (best < 0) return true;
-            if (tied || HoldsAnotherLicenseText(best, visited, foldedText)) return false;
+            if (tied || HoldsAnotherLicenseText(best, visited, foldedText) || HoldsAnotherLicensePassage(best, foldedText, wordBounds.AsSpan(0, boundCount))) return false;
             licenseId = patterns[best].LicenseId;
             return true;
         }
         finally
         {
+            ArrayPool<int>.Shared.Return(wordBounds);
             ArrayPool<char>.Shared.Return(rentedText);
             ArrayPool<bool>.Shared.Return(visited);
         }
@@ -402,6 +415,32 @@ public sealed class SpdxLicenseTextMatcher
         return false;
     }
 
+    /// <summary>Tests whether the document holds a passage of a license other than the one that matched.</summary>
+    /// <remarks>
+    /// A variable of the matching template accepted that passage. The document then states terms of two
+    /// licenses, although it holds the complete text of only one, and names neither alone.
+    /// </remarks>
+    private bool HoldsAnotherLicensePassage(int best, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds)
+        => SpdxLicenseTextPassages.HoldsPassage(foldedText, wordBounds, patterns[best].GetOwnRuns(templateBytes), readPassages ??= GetPassages);
+
+    /// <summary>Gets every template's passages, which are indexed when the first document needs them.</summary>
+    private ulong[] GetPassages()
+    {
+        var current = Volatile.Read(ref passages);
+        if (current is not null) return current;
+        var words = new List<ulong>();
+        var created = SpdxLicenseTextPassages.CreateSet();
+        var count = 0;
+        foreach (var pattern in patterns)
+        {
+            words.Clear();
+            pattern.ReadWords(templateBytes, acrossRules: false, words);
+            SpdxLicenseTextPassages.AddRuns(CollectionsMarshal.AsSpan(words), SpdxLicenseTextPassages.PassageLength, ref created, ref count);
+        }
+
+        return Interlocked.CompareExchange(ref passages, created, null) ?? created;
+    }
+
     private static RequiredAnchors FindRequiredAnchors(ReadOnlySpan<char> template)
     {
         SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary, out var requiredLength);
@@ -506,6 +545,7 @@ public sealed class SpdxLicenseTextMatcher
         private readonly string[] secondaryAnchors;
         private SpdxLicenseTemplateProgram? program;
         private SpdxLicenseTemplateProgram? containedProgram;
+        private ulong[]? ownRuns;
 
         public TemplatePattern(string licenseId, string template, RequiredAnchors anchors)
         {
@@ -526,6 +566,40 @@ public sealed class SpdxLicenseTextMatcher
 
         public string LicenseId { get; }
         public int RequiredLength { get; }
+
+        /// <summary>Reads the template's words as <see cref="SpdxLicenseTemplateProgram.ReadWords"/> does.</summary>
+        public void ReadWords(byte[]? templateBytes, bool acrossRules, List<ulong> words)
+        {
+            if (template is not null)
+            {
+                SpdxLicenseTemplateProgram.ReadWords(template, acrossRules, words);
+                return;
+            }
+
+            var bytes = templateBytes!.AsSpan(templateOffset, templateLength);
+            var rented = ArrayPool<char>.Shared.Rent(StrictUtf8.GetCharCount(bytes));
+            try
+            {
+                SpdxLicenseTemplateProgram.ReadWords(rented.AsSpan(0, StrictUtf8.GetChars(bytes, rented)), acrossRules, words);
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(rented);
+            }
+        }
+
+        /// <summary>Gets the runs of words that tie a document's words to this template, read on first use.</summary>
+        public ulong[] GetOwnRuns(byte[]? templateBytes)
+        {
+            var current = Volatile.Read(ref ownRuns);
+            if (current is not null) return current;
+            var words = new List<ulong>();
+            var created = SpdxLicenseTextPassages.CreateSet();
+            var count = 0;
+            ReadWords(templateBytes, acrossRules: true, words);
+            SpdxLicenseTextPassages.AddRuns(CollectionsMarshal.AsSpan(words), SpdxLicenseTextPassages.OwnLength, ref created, ref count);
+            return Interlocked.CompareExchange(ref ownRuns, created, null) ?? created;
+        }
 
         /// <summary>Matches the document, or with <paramref name="contained"/> a part of it, against the template.</summary>
         public bool IsMatch(ReadOnlySpan<char> foldedText, byte[]? templateBytes, bool contained, out bool exhausted)

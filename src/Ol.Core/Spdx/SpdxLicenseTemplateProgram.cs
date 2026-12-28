@@ -20,8 +20,12 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <summary>The folded character every quotation mark compares as.</summary>
     private const char FoldedQuote = '"';
 
-    // The ASCII marks that a document may write in another way than the template it matches.
-    private static readonly SearchValues<char> VaryingMarks = SearchValues.Create("*\"'`-");
+    // The marks that Fold and char.IsWhiteSpace make equal. They are kept apart because every template is read at startup
+    // and most are ASCII, which is the faster search.
+    private static readonly SearchValues<char> AsciiMarks = SearchValues.Create("*\"'`-\v\f");
+    private static readonly SearchValues<char> OtherMarks = SearchValues.Create(
+        "\u00b4\u00ab\u00bb\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2039\u203a\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+        + "\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000");
 
     // Every template is read at startup, so classifying an ASCII character is a table lookup.
     private static readonly CharacterKind[] AsciiKinds = CreateAsciiKinds();
@@ -95,15 +99,15 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <param name="template">The template.</param>
     /// <param name="longest">The longest such word, folded, or an empty string when none has four characters.</param>
     /// <param name="second">The longest such word that differs from <paramref name="longest"/>, folded, or an empty string.</param>
-    /// <param name="requiredLength">The number of characters other than whitespace that the template requires outside optional rules and variables.</param>
-    /// <param name="requiredRoom">The <see cref="CountRoom">room</see> that the same text takes in a document.</param>
+    /// <param name="requiredLength">The <see cref="CountText">text</see> the template requires outside optional rules and variables.</param>
+    /// <param name="requiredMarks">The <see cref="CountMarks">marks</see> among that text.</param>
     /// <exception cref="ArgumentException">The template is malformed or uses unsupported syntax.</exception>
-    public static void FindRequiredWords(ReadOnlySpan<char> template, out string longest, out string second, out int requiredLength, out int requiredRoom)
+    public static void FindRequiredWords(ReadOnlySpan<char> template, out string longest, out string second, out int requiredLength, out int requiredMarks)
     {
         ReadOnlySpan<char> best = default;
         ReadOnlySpan<char> runnerUp = default;
         requiredLength = 0;
-        requiredRoom = 0;
+        requiredMarks = 0;
         var reader = new TemplateReader(template);
         while (reader.Read())
         {
@@ -113,9 +117,8 @@ internal sealed class SpdxLicenseTemplateProgram
             }
             else if (reader.Kind == PartKind.Literal && reader.OptionalDepth == 0)
             {
-                var length = CountText(reader.Text);
-                requiredLength += length;
-                requiredRoom += length - CountVaryingMarks(reader.Text);
+                requiredLength += CountText(reader.Text);
+                requiredMarks += CountMarks(reader.Text);
                 ConsiderWords(reader.Text, reader.StartsTemplate, reader.EndsTemplate, ref best, ref runnerUp);
             }
         }
@@ -188,38 +191,29 @@ internal sealed class SpdxLicenseTemplateProgram
 
     /// <summary>Counts the characters of a text other than spaces, tabs and line breaks.</summary>
     /// <remarks>Line wrapping differs between a template and a document, so those characters say nothing about how much text there is.</remarks>
-    private static int CountText(ReadOnlySpan<char> text)
+    public static int CountText(ReadOnlySpan<char> text)
         => text.Length - text.Count(' ') - text.Count('\n') - text.Count('\r') - text.Count('\t');
 
-    /// <summary>Counts the characters by which <see cref="SpdxLicenseTextMatcher"/> tells whether a document is long enough for two licenses.</summary>
+    /// <summary>Counts the marks of a text: quotation marks, dashes, asterisks, and the whitespace <see cref="CountText"/> leaves in.</summary>
     /// <remarks>
-    /// Besides whitespace, a document may write quotation marks, emphasis and hyphens in another way than the
-    /// template it matches. Leaving those characters out of the template and of the document alike makes both
-    /// counts agree, whichever way the document is written.
+    /// A document may write these in another way than the template it matches. Leaving them out of the template
+    /// and of the document alike makes both counts of the rest agree, whichever way the document is written.
     /// </remarks>
-    public static int CountRoom(ReadOnlySpan<char> text) => CountText(text) - CountVaryingMarks(text);
+    public static int CountMarks(ReadOnlySpan<char> text)
+        => CountAny(text, AsciiMarks) + (Ascii.IsValid(text) ? 0 : CountAny(text, OtherMarks));
 
-    private static int CountVaryingMarks(ReadOnlySpan<char> text)
+    /// <summary>Counts characters that are rare in a text, by searching for the next one.</summary>
+    private static int CountAny(ReadOnlySpan<char> text, SearchValues<char> values)
     {
         var count = 0;
-        if (!Ascii.IsValid(text))
+        for (var index = text.IndexOfAny(values); index >= 0; index = text.IndexOfAny(values))
         {
-            foreach (var value in text)
-            {
-                if (value >= 128 && Fold(value) is FoldedQuote or '-') count++;
-            }
-        }
-
-        // Few characters of a license are marks, so searching for the next one is cheaper than examining each.
-        while (true)
-        {
-            var index = text.IndexOfAny(VaryingMarks);
-            if (index < 0) return count;
             count++;
             text = text[(index + 1)..];
         }
-    }
 
+        return count;
+    }
 
     /// <summary>Tests whether a character continues a word of the folded document.</summary>
     public static bool IsWordPart(char value) => Classify(value) == CharacterKind.Word;
@@ -311,6 +305,13 @@ internal sealed class SpdxLicenseTemplateProgram
         AddLiteral(nodes, literals, literal, start, literal.Length, startsTemplate, endsTemplate, strict);
     }
 
+    /// <summary>Tests whether a rule may accept text directly before a position of a literal.</summary>
+    /// <remarks>Whitespace beside a rule is optional in a document, so it does not keep the two apart.</remarks>
+    public static bool TouchesRuleBefore(ReadOnlySpan<char> literal, int position, bool startsTemplate) => !startsTemplate && literal[..position].IsWhiteSpace();
+
+    /// <summary>Tests whether a rule may accept text directly after a position of a literal, as <see cref="TouchesRuleBefore"/> does before it.</summary>
+    public static bool TouchesRuleAfter(ReadOnlySpan<char> literal, int position, bool endsTemplate) => !endsTemplate && literal[position..].IsWhiteSpace();
+
     /// <summary>Compiles one spelling into the alternatives the SPDX matching guidelines make equivalent to it.</summary>
     private static Node CreateEquivalent(int group, StringBuilder literals)
     {
@@ -346,10 +347,10 @@ internal sealed class SpdxLicenseTemplateProgram
                     break;
                 case TokenKind.Quotation:
                     // Inside a word the mark is an apostrophe, which emphasis does not replace. A rule beside the
-                    // literal may accept a word, so the mark quotes only when the literal itself shows its outer side.
+                    // mark may accept a word, so the mark quotes only when the literal itself shows its outer side.
                     var next = tokens.Start + tokens.Length;
-                    var quotes = (tokens.Start == 0 ? startsTemplate : !IsWordPart(literal[tokens.Start - 1]))
-                        || (next == literal.Length ? endsTemplate : !IsWordPart(literal[next]));
+                    var quotes = (!TouchesRuleBefore(literal, tokens.Start, startsTemplate) && (tokens.Start == 0 || !IsWordPart(literal[tokens.Start - 1])))
+                        || (!TouchesRuleAfter(literal, next, endsTemplate) && (next == literal.Length || !IsWordPart(literal[next])));
                     nodes.Add(Node.Run(strict || !quotes ? CharacterClass.Quotation : CharacterClass.QuotationOrEmphasis, 1));
                     break;
                 default:

@@ -1199,6 +1199,9 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("the licensor<<beginOptional>>'s<<endOptional>> terms")]
     [Arguments("the <<beginOptional>>licensor<<endOptional>>'s terms")]
     [Arguments("the licensor<<beginOptional>>'<<endOptional>>s terms")]
+    [Arguments("the licensor' <<var;name=\"owner\";original=\"s\";match=\"s\">> terms")]
+    [Arguments("the <<var;name=\"owner\";original=\"licensor\";match=\"licensor\">> 's terms")]
+    [Arguments("the licensor<<beginOptional>> '<<endOptional>>s terms")]
     public async Task Match_EmphasisInPlaceOfAnApostrophe_ResolvesNothing(string template)
     {
         foreach (var strict in (bool[])[false, true])
@@ -1213,12 +1216,13 @@ public sealed class SpdxLicenseTextMatcherTests
     [Test]
     [Arguments("Here \"<<var;name=\"a\";original=\"\";match=\"[a-z ]+\">>\" is provided")]
     [Arguments("Here \"<<beginOptional>>the software<<endOptional>>\" is provided")]
-    [Arguments("Here <<beginOptional>> \"the software\" <<endOptional>> is provided")]
+    [Arguments("Here <<beginOptional>>is \"the software\" that<<endOptional>> is provided")]
     public async Task Match_EmphasisAroundARule_StandsForTheQuotationMarks(string template)
     {
         var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template)]);
 
-        await Assert.That(matcher.TryMatch("Here *the software* is provided"u8, out _)).IsTrue();
+        var text = template.Contains("that", StringComparison.Ordinal) ? "Here is *the software* that is provided" : "Here *the software* is provided";
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsTrue();
     }
 
     /// <summary>A spelling that begins in one part of a document and ends in another belongs to neither license.</summary>
@@ -1320,6 +1324,9 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("no noninfringement<<beginOptional>>s<<endOptional>> given")]
     [Arguments("no <<beginOptional>>noninfringement<<endOptional>>s given")]
     [Arguments("no <<var;name=\"a\";original=\"\";match=\".*\">>noninfringements given")]
+    [Arguments("no noninfringement <<var;name=\"plural\";original=\"s\";match=\"s\">> given")]
+    [Arguments("no noninfringement\n\u00a0<<var;name=\"plural\";original=\"s\";match=\"s\">> given")]
+    [Arguments("no noninfringement <<beginOptional>>s<<endOptional>> given")]
     public async Task Match_NoninfringementBesideARule_IsNotReadAsAWholeWord(string template)
     {
         var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template)]);
@@ -1341,11 +1348,28 @@ public sealed class SpdxLicenseTextMatcherTests
         await Assert.That(strict.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
     }
 
+    [Test]
+    public async Task CountMarks_EveryCharacter_AgreesWithTheCharactersMatchingMakesEqual()
+    {
+        var wrong = new List<string>();
+        for (var value = 0; value <= char.MaxValue; value++)
+        {
+            var character = (char)value;
+            var expected = SpdxLicenseTemplateProgram.Fold(character) is '"' or '-' or '*' || (char.IsWhiteSpace(character) && character is not (' ' or '\n' or '\r' or '\t'));
+            if (SpdxLicenseTemplateProgram.CountMarks([character]) != (expected ? 1 : 0)) wrong.Add($"U+{value:X4}");
+        }
+
+        await Assert.That(string.Join(' ', wrong)).IsEqualTo("");
+    }
+
     /// <summary>A spelling or a mark that the document may choose says nothing about how much room another license has.</summary>
     [Test]
     [Arguments("non-infringement", "noninfringement")]
     [Arguments("noninfringement", "non infringement")]
     [Arguments("sub-license", "sublicense")]
+    [Arguments("non\u00a0infringement", "noninfringement")]
+    [Arguments("non\u2009infringement", "noninfringement")]
+    [Arguments("non\u000binfringement", "noninfringement")]
     [Arguments("``quoted''", "'quoted'")]
     [Arguments("``quoted''", "*quoted*")]
     [Arguments("\u201cquoted\u201d", "``quoted''")]
@@ -1366,6 +1390,27 @@ public sealed class SpdxLicenseTextMatcherTests
                 await Assert.That(outer.TryMatch(Encoding.UTF8.GetBytes($"Commercial use forbidden\nNo warranty of {used} is given"), out _)).IsFalse();
                 await Assert.That(inner.TryMatch(Encoding.UTF8.GetBytes($"Commercial {used} forbidden\nNo warranty is given whatsoever"), out _)).IsFalse();
             }
+        }
+    }
+
+    /// <summary>
+    /// A document that writes an equivalent word shorter than the template looks too short for the other license.
+    /// Any other character between the two makes up for it, whichever one it is.
+    /// </summary>
+    [Test]
+    [Arguments(" -- ")]
+    [Arguments(" \"\" ")]
+    [Arguments(" * * ")]
+    [Arguments(" \u2013\u2013 ")]
+    [Arguments(" :: ")]
+    public async Task Match_ShorterEquivalentWordAfterASeparator_DoesNotHideAnotherLicense(string separator)
+    {
+        SpdxLicenseTextTemplate[] templates = [new("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>No warranty of this and more"), new("Inner", "Commercial use forbidden")];
+        foreach (var strict in (bool[])[false, true])
+        {
+            var matcher = new SpdxLicenseTextMatcher("test", templates, strict: strict);
+
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"Commercial use forbidden{separator}No warranty of this & more"), out var licenseId)).IsFalse().Because(licenseId);
         }
     }
 
@@ -1460,6 +1505,18 @@ public sealed class SpdxLicenseTextMatcherTests
         await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(text), out var resolved)).IsTrue();
         await Assert.That(resolved).IsEqualTo(licenseId);
         await Assert.That(CreateBundledMatcher(strict: true).TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task Match_NoninfringementAfterARuleThatContinuesTheWord_IsNotReadAsAWholeWord()
+    {
+        foreach (var gap in (string[])["", " "])
+        {
+            var matcher = new SpdxLicenseTextMatcher("test", [new("Example", $"no <<var;name=\"a\";original=\"x\";match=\"x\">>{gap}noninfringement given")]);
+
+            await Assert.That(matcher.TryMatch("no xnoninfringement given"u8, out _)).IsTrue();
+            await Assert.That(matcher.TryMatch("no xnon-infringement given"u8, out _)).IsFalse();
+        }
     }
 
     [Test]
@@ -1636,8 +1693,8 @@ public sealed class SpdxLicenseTextMatcherTests
             var contained = templates.Select(static template => SpdxLicenseTemplateProgram.Compile(template.Template, contained: true)).ToArray();
             var measures = templates.Select(static template =>
             {
-                SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length, out var room);
-                return (Length: length, Room: room);
+                SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length, out var marks);
+                return (Length: length, Unmarked: length - marks);
             }).ToArray();
             foreach (var original in documents)
             {
@@ -1658,8 +1715,9 @@ public sealed class SpdxLicenseTextMatcherTests
                 {
                     var most = matching.Max(index => measures[index].Length);
                     var best = matching.Where(index => measures[index].Length == most).ToArray();
-                    var remaining = SpdxLicenseTemplateProgram.CountRoom(folded) - measures[best[0]].Room;
-                    if (best.Length == 1 && !Enumerable.Range(0, programs.Length).Any(index => index != best[0] && measures[index].Room <= remaining && contained[index].IsMatch(folded, long.MaxValue, out _, out _)))
+                    var remainingLength = SpdxLicenseTemplateProgram.CountText(folded) - measures[best[0]].Length;
+                    var remainingUnmarked = SpdxLicenseTemplateProgram.CountText(folded) - SpdxLicenseTemplateProgram.CountMarks(folded) - measures[best[0]].Unmarked;
+                    if (best.Length == 1 && !Enumerable.Range(0, programs.Length).Any(index => index != best[0] && (measures[index].Length <= remainingLength || measures[index].Unmarked <= remainingUnmarked) && contained[index].IsMatch(folded, long.MaxValue, out _, out _)))
                     {
                         expected = templates[best[0]].LicenseId;
                     }

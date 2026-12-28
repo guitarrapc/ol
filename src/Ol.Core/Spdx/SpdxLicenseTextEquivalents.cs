@@ -75,7 +75,9 @@ internal static class SpdxLicenseTextEquivalents
                 var spelled = MeasureForm(literal, position, form);
                 if (spelled <= length) continue;
                 // A rule beside the literal may accept the rest of a longer word, so the spelling is not known to be a whole one.
-                if (!isGuideline && ((position == 0 && !startsTemplate) || (position + spelled == literal.Length && !endsTemplate))) continue;
+                if (!isGuideline
+                    && (SpdxLicenseTemplateProgram.TouchesRuleBefore(literal, position, startsTemplate)
+                        || SpdxLicenseTemplateProgram.TouchesRuleAfter(literal, position + spelled, endsTemplate))) continue;
                 group = candidate;
                 length = spelled;
             }

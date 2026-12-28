@@ -426,10 +426,15 @@ public sealed class SpdxLicenseTextMatcher
     /// </remarks>
     private bool HoldsAnotherLicenseText(int best, bool[] candidates, ReadOnlySpan<char> foldedText)
     {
-        var remaining = SpdxLicenseTemplateProgram.CountRoom(foldedText) - patterns[best].RequiredRoom;
+        // Each count sees room that the other misses: one when the document writes marks in another way than the
+        // templates, the other when its marks make up for an equivalent word that is shorter than the template's.
+        var length = SpdxLicenseTemplateProgram.CountText(foldedText);
+        var remaining = length - patterns[best].RequiredLength;
+        var remainingUnmarked = length - SpdxLicenseTemplateProgram.CountMarks(foldedText) - patterns[best].RequiredUnmarkedLength;
         for (var index = 0; index < patterns.Length; index++)
         {
-            if (index == best || !candidates[index] || patterns[index].RequiredRoom > remaining) continue;
+            if (index == best || !candidates[index]) continue;
+            if (patterns[index].RequiredLength > remaining && patterns[index].RequiredUnmarkedLength > remainingUnmarked) continue;
             if (patterns[index].IsMatch(foldedText, templateBytes, contained: true, out var exhausted) || exhausted) return true;
         }
 
@@ -480,14 +485,14 @@ public sealed class SpdxLicenseTextMatcher
 
     private static RequiredAnchors FindRequiredAnchors(ReadOnlySpan<char> template)
     {
-        SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary, out var requiredLength, out var requiredRoom);
+        SpdxLicenseTemplateProgram.FindRequiredWords(template, out var primary, out var secondary, out var requiredLength, out var requiredMarks);
         // A document may write a required word in an equivalent spelling, so the anchor is any one of them.
         var primaries = primary.Length == 0 ? [] : SpdxLicenseTextEquivalents.GetSelectingWords(primary, MinimumAnchorLength);
         var secondaries = secondary.Length == 0 ? [] : SpdxLicenseTextEquivalents.GetSelectingWords(secondary, MinimumAnchorLength);
         // The start of a required word is required too, so a shortened anchor still never hides a match.
         if (secondary.Length > MaximumSecondaryAnchorLength) secondaries = [secondary[..MaximumSecondaryAnchorLength]];
 
-        return new RequiredAnchors(primaries, secondaries, requiredLength, requiredRoom);
+        return new RequiredAnchors(primaries, secondaries, requiredLength, requiredLength - requiredMarks);
     }
 
     /// <summary>Registers a template under each word that selects it, or as one every document is matched against.</summary>
@@ -572,7 +577,7 @@ public sealed class SpdxLicenseTextMatcher
         return false;
     }
 
-    private readonly record struct RequiredAnchors(string[] Primary, string[] Secondary, int RequiredLength, int RequiredRoom);
+    private readonly record struct RequiredAnchors(string[] Primary, string[] Secondary, int RequiredLength, int RequiredUnmarkedLength);
 
     private sealed class TemplatePattern
     {
@@ -591,7 +596,7 @@ public sealed class SpdxLicenseTextMatcher
             this.template = template;
             secondaryAnchors = anchors.Secondary;
             RequiredLength = anchors.RequiredLength;
-            RequiredRoom = anchors.RequiredRoom;
+            RequiredUnmarkedLength = anchors.RequiredUnmarkedLength;
         }
 
         public TemplatePattern(string licenseId, int templateOffset, int templateLength, RequiredAnchors anchors)
@@ -601,13 +606,14 @@ public sealed class SpdxLicenseTextMatcher
             this.templateLength = templateLength;
             secondaryAnchors = anchors.Secondary;
             RequiredLength = anchors.RequiredLength;
-            RequiredRoom = anchors.RequiredRoom;
+            RequiredUnmarkedLength = anchors.RequiredUnmarkedLength;
         }
 
         public string LicenseId { get; }
         public int RequiredLength { get; }
 
-        public int RequiredRoom { get; }
+        /// <summary>Gets the required length without the marks a document may write in another way.</summary>
+        public int RequiredUnmarkedLength { get; }
 
         /// <summary>Reads the template's words as <see cref="SpdxLicenseTemplateProgram.ReadWords"/> does.</summary>
         public void ReadWords(byte[]? templateBytes, bool acrossRules, List<ulong> words)

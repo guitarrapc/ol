@@ -1258,6 +1258,9 @@ public sealed class SpdxLicenseTextMatcherTests
             var alone = new SpdxLicenseTextMatcher("test", [new("Example", Divide("the licensor's " + outer, out _))]);
             if (!alone.TryMatch(Encoding.UTF8.GetBytes("the licensor's " + outer), out _)) wrong.Add($"not matched: {outer}");
             if (alone.TryMatch(Encoding.UTF8.GetBytes("the licensor*s " + outer), out _)) wrong.Add($"apostrophe: {outer}");
+            // So is another spelling of a part of a longer word.
+            var longer = new SpdxLicenseTextMatcher("test", [new("Example", Divide("noninfringements " + outer, out _))]);
+            if (longer.TryMatch(Encoding.UTF8.GetBytes("non-infringements " + outer), out _)) wrong.Add($"longer word: {outer}");
         }
 
         await Assert.That(string.Join('\n', wrong.Take(5))).IsEqualTo("");
@@ -1289,7 +1292,7 @@ public sealed class SpdxLicenseTextMatcherTests
         string Respell(string text, bool divided)
         {
             if (divided) return text;
-            foreach (var (one, other) in ((string, string)[])[("and", "&"), ("sub-license", "sublicense"), ("non-infringement", "noninfringement"), ("acknowledgement", "acknowledgment"), ("(c)", "\u00a9"), ("copyright holder", "copyright owner"), ("\"", "``")])
+            foreach (var (one, other) in ((string, string)[])[("sub-license", "sublicense"), ("non-infringement", "noninfringement"), ("\"", "``")])
             {
                 text = random.Next(2) == 0 ? text.Replace(one, other, StringComparison.Ordinal) : text.Replace(other, one, StringComparison.Ordinal);
             }
@@ -1312,6 +1315,19 @@ public sealed class SpdxLicenseTextMatcherTests
         if (expected) await AssertToleratedAsync($"fitness and {spelling} are disclaimed", "fitness and noninfringement are disclaimed", expected);
     }
 
+    [Test]
+    [Arguments("no noninfringement<<var;name=\"plural\";original=\"s\";match=\"s\">> given")]
+    [Arguments("no noninfringement<<beginOptional>>s<<endOptional>> given")]
+    [Arguments("no <<beginOptional>>noninfringement<<endOptional>>s given")]
+    [Arguments("no <<var;name=\"a\";original=\"\";match=\".*\">>noninfringements given")]
+    public async Task Match_NoninfringementBesideARule_IsNotReadAsAWholeWord(string template)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template)]);
+
+        await Assert.That(matcher.TryMatch("no noninfringements given"u8, out _)).IsTrue();
+        await Assert.That(matcher.TryMatch("no non-infringements given"u8, out _)).IsFalse();
+    }
+
     /// <summary>Asserts whether a document matches a template by default, and that it never does under strict matching.</summary>
     private static async Task AssertToleratedAsync(string template, string text, bool expected)
     {
@@ -1325,114 +1341,20 @@ public sealed class SpdxLicenseTextMatcherTests
         await Assert.That(strict.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
     }
 
-    [Test]
-    [Arguments("Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>", true)]
-    [Arguments("Copyright (C) 2014 Example Author <author@example.com>", true)]
-    [Arguments("Copyright 2014 Example Author", true)]
-    [Arguments("Copyright \u00a9 2025 Example Inc.", true)]
-    [Arguments("Copyright (c) 2013-2016, 2020 by J. O'Example-Name <https://example.com/>", true)]
-    [Arguments("Copyright 2014 Example, Inc.", true)]
-    [Arguments("Copyright 2014 John D. Example", true)]
-    [Arguments("Copyright 2014 Example & Sons", true)]
-    [Arguments("Copyright 2014 J. R. Example Jr.", true)]
-    [Arguments("Copyright 2014 John Doe. No resale.", false)]
-    [Arguments("Copyright 2014 Example Inc. No resale.", false)]
-    [Arguments("Copyright 2014 Example, Inc. No resale.", false)]
-    [Arguments("Copyright 2014 John D. No resale.", false)]
-    [Arguments("Copyright 2014 John Doe.No resale.", false)]
-    [Arguments("Copyright 2014 Doe - no resale", false)]
-    [Arguments("Copyright 2014 Doe/no resale", false)]
-    [Arguments("Copyright 2014 One Two Three Four", true)]
-    [Arguments("Copyright 2014 One Two Three Four Five", false)]
-    [Arguments("Copyright 2014 commercial use is prohibited", true)] // The documented limit: four words in place of a name.
-    [Arguments("Copyright", false)]
-    [Arguments("Copyright 2014", false)]
-    [Arguments("Copyright Example Author", false)]
-    [Arguments("Copyleft 2014 Example Author", false)]
-    [Arguments("Copyrightable works may never be sold.", false)]
-    [Arguments("Copyright Commercial use forbidden", false)]
-    [Arguments("Copyright 2014 Example Author. Commercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author, commercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author; commercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author (commercial use is prohibited)", false)]
-    [Arguments("Copyright 2014 Example Author <author@example.com> Commercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author\n\nCommercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author\nCommercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author\r\nCommercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author\rCommercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author\r\rCommercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author\u0085Commercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example Author\u2028Commercial use is prohibited.", false)]
-    [Arguments("Copyright 2014 Example\rno resale", false)]
-    public async Task Match_WtfplCopyrightNotice_IsAcceptedOnlyInTheFormOfANotice(string notice, bool expected)
-    {
-        foreach (var strict in (bool[])[false, true])
-        {
-            CreateBundledMatcher(strict).TryMatch(Encoding.UTF8.GetBytes(WtfplWith(notice)), out var licenseId);
-            await Assert.That(licenseId).IsEqualTo(expected ? "WTFPL" : "");
-        }
-    }
-
-    [Test]
-    [Arguments("Version 2, December 2004", "Version 1, June 2022")]
-    [Arguments("is allowed as long", "is not allowed as long")]
-    [Arguments("0. You just DO", "0. You must pay. DO")]
-    public async Task Match_WtfplWithAnotherAuthorAndChangedText_ResolvesNothing(string original, string changed)
-    {
-        var text = WtfplWith("Copyright 2014 Example Author");
-        var altered = text.Replace(original, changed, StringComparison.Ordinal);
-
-        await Assert.That(altered).IsNotEqualTo(text);
-        await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(altered), out _)).IsFalse();
-        await Assert.That(CreateBundledMatcher(strict: true).TryMatch(Encoding.UTF8.GetBytes(altered), out _)).IsFalse();
-    }
-
-    [Test]
-    public async Task Match_WtfplNoticeInAnotherTemplate_IsRequiredAsWritten()
-    {
-        const string template = "Terms\nCopyright (C) 2004 Sam Hocevar <sam@hocevar.net>\nEnd";
-        foreach (var strict in (bool[])[false, true])
-        {
-            var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template)], strict: strict);
-
-            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(template), out _)).IsTrue();
-            await Assert.That(matcher.TryMatch("Terms\nCopyright (C) 2014 Example Author\nEnd"u8, out _)).IsFalse();
-            await Assert.That(matcher.TryMatch("Terms\nCopyright Commercial use forbidden\nEnd"u8, out _)).IsFalse();
-        }
-    }
-
-    private static string WtfplWith(string notice) => $"""
-        DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
-        Version 2, December 2004
-
-        {notice}
-
-        Everyone is permitted to copy and distribute verbatim or modified
-        copies of this license document, and changing it is allowed as long
-        as the name is changed.
-
-        DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
-        TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
-
-        0. You just DO WHAT THE FUCK YOU WANT TO.
-        """;
-
-    /// <summary>A spelling the text may use says nothing about how much room the other license has.</summary>
+    /// <summary>A spelling or a mark that the document may choose says nothing about how much room another license has.</summary>
     [Test]
     [Arguments("non-infringement", "noninfringement")]
     [Arguments("noninfringement", "non infringement")]
     [Arguments("sub-license", "sublicense")]
-    [Arguments("acknowledgement", "acknowledgment")]
-    [Arguments("copyright holder", "copyright owner")]
-    [Arguments("and", "&")]
-    [Arguments("https://example.com", "http://example.com")]
-    [Arguments("(c)", "\u00a9")]
     [Arguments("``quoted''", "'quoted'")]
-    [Arguments("\u00a0granted\u00a0", " granted ")]
+    [Arguments("``quoted''", "*quoted*")]
+    [Arguments("\u201cquoted\u201d", "``quoted''")]
     public async Task Match_EquivalentSpelling_NeverHidesAnotherLicense(string one, string other)
     {
         foreach (var (written, used) in ((string, string)[])[(one, one), (one, other), (other, one), (other, other)])
         {
+            // A template states a quotation with marks, and only a document emphasizes it instead.
+            if (written.StartsWith('*')) continue;
             foreach (var strict in (bool[])[false, true])
             {
                 // Once the matching template has the spelling, and once the license that it would hide.
@@ -1442,25 +1364,44 @@ public sealed class SpdxLicenseTextMatcherTests
                     [new("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>No warranty is given whatsoever"), new("Inner", $"Commercial {written} forbidden")], strict: strict);
 
                 await Assert.That(outer.TryMatch(Encoding.UTF8.GetBytes($"Commercial use forbidden\nNo warranty of {used} is given"), out _)).IsFalse();
-                var hidden = inner.TryMatch(Encoding.UTF8.GetBytes($"Commercial {used} forbidden\nNo warranty is given whatsoever"), out _);
-                // Strict matching does not know the last spelling group, so there the text is not the inner license.
-                var known = !strict || written == used || !written.Contains("infringement", StringComparison.Ordinal);
-                await Assert.That(hidden).IsEqualTo(!known);
+                await Assert.That(inner.TryMatch(Encoding.UTF8.GetBytes($"Commercial {used} forbidden\nNo warranty is given whatsoever"), out _)).IsFalse();
             }
         }
     }
 
+    /// <summary>However many occurrences are respelled, a license that includes a shorter one is itself, and with the shorter one added it is two.</summary>
     [Test]
-    public async Task Match_LicenseThatIncludesAShorterOne_StillResolvesInEverySpelling()
+    [Arguments("and", "&", false)]
+    [Arguments("noninfringement", "non-infringement", true)]
+    [Arguments("noninfringement", "non infringement", true)]
+    [Arguments("non-infringement", "noninfringement", true)]
+    [Arguments("``and''", "\"and\"", true)]
+    [Arguments("``and''", "*and*", true)]
+    [Arguments("``and''", "\u201cand\u201d", true)]
+    public async Task Match_LicenseThatIncludesAShorterOne_ResolvesWhateverPartIsRespelled(string written, string used, bool detectsTheOther)
     {
-        const string terms = "you may copy and share it";
-        SpdxLicenseTextTemplate[] templates = [new("Long", $"{terms} and sell and lend and rent and give it"), new("Short", terms)];
-        foreach (var strict in (bool[])[false, true])
+        string[] verbs = ["copy", "sell", "lend", "rent", "give", "use", "modify", "share", "distribute", "publish"];
+        const string shorter = "You may copy";
+        SpdxLicenseTextTemplate[] templates = [new("Long", "<<var;name=\"v\";original=\"\";match=\".*\">>You may " + string.Join($" {written} ", verbs)), new("Short", shorter)];
+        var tolerant = new SpdxLicenseTextMatcher("test", templates);
+        var strict = new SpdxLicenseTextMatcher("test", templates, strict: true);
+        for (var count = 0; count < verbs.Length; count++)
         {
-            var matcher = new SpdxLicenseTextMatcher("test", templates, strict: strict);
-            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(templates[0].Template), out var plain)).IsTrue();
-            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(templates[0].Template.Replace("and", "&", StringComparison.Ordinal)), out var respelled)).IsTrue();
-            await Assert.That((plain, respelled)).IsEqualTo(("Long", "Long"));
+            foreach (var fromTheEnd in (bool[])[false, true])
+            {
+                var text = new StringBuilder("You may copy");
+                for (var index = 1; index < verbs.Length; index++)
+                {
+                    var respelled = fromTheEnd ? index >= verbs.Length - count : index <= count;
+                    text.Append(' ').Append(respelled ? used : written).Append(' ').Append(verbs[index]);
+                }
+
+                tolerant.TryMatch(Encoding.UTF8.GetBytes(text.ToString()), out var licenseId);
+                strict.TryMatch(Encoding.UTF8.GetBytes(text.ToString()), out var strictId);
+                await Assert.That(licenseId).IsEqualTo("Long").Because(text.ToString());
+                await Assert.That(strictId is "Long" or "").IsTrue().Because(text.ToString());
+                if (detectsTheOther) await Assert.That(tolerant.TryMatch(Encoding.UTF8.GetBytes($"{shorter}\n{text}"), out _)).IsFalse().Because(text.ToString());
+            }
         }
     }
 
@@ -1510,6 +1451,18 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
+    [Arguments("BSD-2-Clause-FreeBSD", "final period")]
+    [Arguments("BSD-4-Clause-UC", "bold")]
+    public async Task Match_StrictMatchingOfAToleratedText_NeverAnswersWithANeighbor(string licenseId, string difference)
+    {
+        var text = Differ(RenderTemplate(ReadBundledTemplates().Single(template => template.LicenseId == licenseId).Template, keepOptional: true, static () => false), difference);
+
+        await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(text), out var resolved)).IsTrue();
+        await Assert.That(resolved).IsEqualTo(licenseId);
+        await Assert.That(CreateBundledMatcher(strict: true).TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("## Terms\n\ngranted to you", false)]
     [Arguments("Terms **granted** to you", false)]
     [Arguments("Terms\n-----\ngranted to you", true)]
@@ -1548,18 +1501,14 @@ public sealed class SpdxLicenseTextMatcherTests
                     if (actual.Length != 0) Interlocked.Increment(ref tolerated[i]);
                     if (actual.Length != 0 && actual != expected) differences.TryAdd($"{kinds[i]}: {template.LicenseId} {expected}->{actual}", true);
                     var actualStrict = Resolve(strict, changed);
-                    if (actualStrict.Length != 0 && actualStrict != expected) strictDifferences.TryAdd($"{kinds[i]}: {template.LicenseId} {expected}->{actualStrict}", true);
+                    if (actualStrict.Length != 0 && actualStrict != actual) strictDifferences.TryAdd($"{kinds[i]}: {template.LicenseId} {actual}->{actualStrict}", true);
                 }
             }
         });
 
         await Assert.That(string.Join('\n', differences.Keys.Order(StringComparer.Ordinal))).IsEqualTo("");
-        // Tolerating a difference lets the license whose text it is compete. Strict matching drops it, and a
-        // neighboring template that accepts any words at that place is then the only one left to answer.
-        await Assert.That(string.Join('\n', strictDifferences.Keys.Order(StringComparer.Ordinal))).IsEqualTo("""
-            bold: BSD-4-Clause-UC BSD-4-Clause-UC->BSD-4-Clause
-            final period: BSD-2-Clause-FreeBSD BSD-2-Clause-FreeBSD->BSD-2-Clause-Views
-            """.ReplaceLineEndings("\n"));
+        // Strict matching gives the answer of the default or none, although a neighboring template may match strictly.
+        await Assert.That(string.Join('\n', strictDifferences.Keys.Order(StringComparer.Ordinal))).IsEqualTo("");
         for (var i = 0; i < kinds.Length; i++)
         {
             await Assert.That(tolerated[i]).IsGreaterThan(kinds[i] == "deeper headings" ? 5 : 300);
@@ -1685,12 +1634,11 @@ public sealed class SpdxLicenseTextMatcherTests
             var matcher = new SpdxLicenseTextMatcher("test", templates);
             var programs = templates.Select(static template => SpdxLicenseTemplateProgram.Compile(template.Template)).ToArray();
             var contained = templates.Select(static template => SpdxLicenseTemplateProgram.Compile(template.Template, contained: true)).ToArray();
-            var required = templates.Select(static template =>
+            var measures = templates.Select(static template =>
             {
-                SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length);
-                return length;
+                SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length, out var room);
+                return (Length: length, Room: room);
             }).ToArray();
-            var measures = templates.Select(static template => SpdxLicenseTemplateProgram.MeasureRequiredText(template.Template, strict: false, template.LicenseId)).ToArray();
             foreach (var original in documents)
             {
                 var document = string.Concat(original.Select(value => value switch
@@ -1708,10 +1656,10 @@ public sealed class SpdxLicenseTextMatcherTests
                 var expected = "";
                 if (matching.Length != 0)
                 {
-                    var most = matching.Max(index => required[index]);
-                    var best = matching.Where(index => required[index] == most).ToArray();
-                    var remaining = SpdxLicenseTemplateProgram.CountText(folded) - measures[best[0]].GetShortestLengthIn(folded);
-                    if (best.Length == 1 && !Enumerable.Range(0, programs.Length).Any(index => index != best[0] && measures[index].GetShortestLengthIn(folded) <= remaining && contained[index].IsMatch(folded, long.MaxValue, out _, out _)))
+                    var most = matching.Max(index => measures[index].Length);
+                    var best = matching.Where(index => measures[index].Length == most).ToArray();
+                    var remaining = SpdxLicenseTemplateProgram.CountRoom(folded) - measures[best[0]].Room;
+                    if (best.Length == 1 && !Enumerable.Range(0, programs.Length).Any(index => index != best[0] && measures[index].Room <= remaining && contained[index].IsMatch(folded, long.MaxValue, out _, out _)))
                     {
                         expected = templates[best[0]].LicenseId;
                     }

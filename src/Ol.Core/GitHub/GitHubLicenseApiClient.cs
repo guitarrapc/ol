@@ -300,7 +300,7 @@ public sealed class GitHubLicenseApiClient
             var bytes = document.AsSpan(0, documentLength);
             Span<byte> hash = stackalloc byte[32];
             SHA256.HashData(bytes, hash);
-            var resolved = matcher.TryMatch(SkipUtf8Bom(bytes), out var matched, out var matchKind);
+            var resolved = matcher.TryIdentify(SkipUtf8Bom(bytes), out var matched, out var matchKind);
             TryWriteFileCache(cache, target, HttpStatusCode.OK, bytes);
             return new DeclaredGitHubFileResult(HttpStatusCode.OK, resolved ? matched : null, Convert.ToHexStringLower(hash), matchKind);
         }

@@ -86,6 +86,9 @@ public enum LicenseCandidateKind : byte
     Unsupported,
     Location,
     LicenseSet,
+
+    /// <summary>One license text that SPDX publishes for several identifiers. Exactly one of them applies.</summary>
+    SharedText,
 }
 
 /// <summary>Provides stable UTF-8 candidate identifiers without string allocation.</summary>
@@ -217,6 +220,7 @@ public static class LicenseCandidateIdentifiers
         var v when v.SequenceEqual("unsupported"u8) => LicenseCandidateKind.Unsupported,
         var v when v.SequenceEqual("location"u8) => LicenseCandidateKind.Location,
         var v when v.SequenceEqual("license-set"u8) => LicenseCandidateKind.LicenseSet,
+        var v when v.SequenceEqual("shared-text"u8) => LicenseCandidateKind.SharedText,
         _ => LicenseCandidateKind.None,
     };
 
@@ -249,6 +253,7 @@ public static class LicenseCandidateIdentifiers
         LicenseCandidateKind.Unsupported => "unsupported"u8,
         LicenseCandidateKind.Location => "location"u8,
         LicenseCandidateKind.LicenseSet => "license-set"u8,
+        LicenseCandidateKind.SharedText => "shared-text"u8,
         _ => default,
     };
 }

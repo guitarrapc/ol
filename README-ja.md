@@ -347,6 +347,8 @@ Codexは`.agents/skills/license-scan`、Claudeは`.claude/skills/license-scan`�
 
 `ambiguous`のうち1つだけは例外で、判断すべきことが残っていません。deps.devのようなレジストリは見つけたライセンスを列挙するだけで相互の関係を述べません。olは各メンバーをSPDXへ突き合わせて解決し、その結果をライセンス列挙として記録します（候補の`kind: license-set`、表記は`MIT; Apache-2.0`）。これで不明なのは演算子だけになるので、**列挙されたすべてのメンバーが許可リストに含まれていれば、ANDと読んでもORと読んでも許可**になり、`check`は`Allowed on every reading of ambiguous evidence`として報告します。1つでも許可外のメンバーがあれば、olが解決できないメンバーを含めば（deps.devは識別できなかったライセンスに`non-standard`を返します）、あるいはライセンス名・URL・classifier・publisherが自由文に書いたセミコロンのように列挙ではない`ambiguous`値であれば、従来どおり違反です。どちらの場合もスキャンレポート上のstatusは`ambiguous`のままで、これが決めるのはポリシーの可否だけであり、ライセンスそのものではありません。
 
+SPDXが複数のIDに同じ本文を載せているライセンスも、同じ規則で扱います。GPL-3.0の全文だけでは`GPL-3.0-only`か`GPL-3.0-or-later`かが分からないため、olは両方を記録します（候補の`kind: shared-text`、表記は`GPL-3.0-only; GPL-3.0-or-later`）。どちらかを宣言しているパッケージは、宣言どおりになります。`ISC`のように、どちらでもないライセンスを宣言しているパッケージは`conflict`です。何も宣言していないパッケージは、許可リストに両方が含まれている場合だけ許可されます。
+
 レジストリが`404`を返した場合はレジストリが応答しているため、`error`ではなく`unknown`（warningは`package_metadata_not_found`）になります。private feedにのみ公開されたパッケージがこの形になり、ベースラインで承認できます。`error`は応答自体が得られなかった場合、つまりタイムアウト、`429`、`5xx`に限られます。これが終了コード`3`の意味を成り立たせています。
 
 ## ライセンスの確度を高める

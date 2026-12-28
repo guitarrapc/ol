@@ -284,7 +284,7 @@ Lesson learned: before this, a bundled text with `http://` changed to `https://`
 
 Many templates begin with a variable that accepts up to 5,000 arbitrary characters, written for a copyright notice. Such a template also accepts a document that puts other license terms in front of its own text, so one document can match several templates, and a template can match a document that is not that license alone. Three rules decide what such a document resolves.
 
-- **Several templates match the whole document.** The one that requires the most text resolves it. Required text is the template text outside optional rules and variables, counted without spaces, tabs and line breaks. A template that requires less accepted the rest through a variable, while the other states it as its own terms: the standard `Sleepycat` text also matches `BSD-3-Clause`, and resolves `Sleepycat`. When the largest amount is shared, nothing is resolved. Identifiers SPDX publishes with the same text, such as `GPL-2.0-only` and `GPL-2.0-or-later`, stay unresolved for that reason.
+- **Several templates match the whole document.** The one that requires the most text resolves it. Required text is the template text outside optional rules and variables, counted without spaces, tabs and line breaks. A template that requires less accepted the rest through a variable, while the other states it as its own terms: the standard `Sleepycat` text also matches `BSD-3-Clause`, and resolves `Sleepycat`. When the largest amount is shared, no single identifier is resolved, and the document names a [shared text](#contract-spdx-license-text-shared).
 - **The document also holds the complete text of another license.** Nothing is resolved, because the document states two licenses and names neither alone. The other text must match its template as a part of the document that stands apart from the words around it, and the document must be long enough to hold the required text of both. Without the length condition a license whose text includes a shorter license, as `X11` includes `MIT`, could never resolve. A document that repeats one license resolves that license.
 
 - **The document also holds a passage of another license.** Nothing is resolved either. A passage is 16 consecutive words that some template states as its own text, between its rules, where no word belongs to a run of 5 consecutive words of the matching template. Words are compared without the punctuation and whitespace between them, and a variable of the matching template counts with its `original` text. The complete-text rule does not see such a document, because the other license is there only in part or in a variant no template accepts: several X.Org `COPYING` files put an older permission notice in front of the `MIT` text and resolved `MIT`.
@@ -296,6 +296,20 @@ Lessons learned from measuring these rules on the bundled templates and on licen
 - Counting optional text as well made the first rule choose a wrong identifier for ten standard texts instead of one, so only required text is counted. The remaining one is `SMLNJ`, whose text without its optional parts resolves `StandardML-NJ`; SPDX deprecated `StandardML-NJ` in favour of `SMLNJ`, and both name the same license.
 - A limit on how much text a variable may accept was rejected. Files that repeat one license two or three times exceed any such limit that stops a two-license file, and the number has no basis in SPDX data.
 - The first two rules do not cover a document whose own template fails to match. When one more `#` in a Markdown heading made the `FSL-1.1-MIT` template reject its text, `MIT` still accepted it and the document resolved `MIT`. Ignoring [presentation marks](#contract-spdx-license-text-presentation) removes that cause, and a test writes every bundled text in ten presentations and requires the answer of the plain text. When another cause makes the template fail, such as a sentence in front of the text, the passage rule leaves the document unresolved, because what `MIT` accepted in front of its own text is text of the `FSL-1.1-MIT` template. Restrictive terms that SPDX has no template for remain invisible: placed in front of the MIT text, they resolve `MIT`. [The plan](../plans/plan_license_text_misresolution.md) records what was measured and the options.
+
+<a id="contract-spdx-license-text-shared"></a>
+
+SPDX publishes some license texts for several identifiers. The `GPL-3.0` text does not say whether the author grants `GPL-3.0-only` or `GPL-3.0-or-later`, and `MPL-2.0` and `MPL-2.0-no-copyleft-exception` have one text. Such a document resolves no single identifier, but it does state that the package is one of them, so the candidate records them all as kind `shared-text`, with status `ambiguous`:
+
+```text
+GPL-3.0 text  -> shared-text  GPL-3.0-only; GPL-3.0-or-later
+```
+
+The identifiers are the ones whose templates match the document equally well. For a GNU text they are always the `-only` and the `-or-later` identifier, whichever template matched, and the deprecated `GPL-3.0` and `GPL-3.0+` are not repeated. The second rule is needed because the templates of one GNU text differ in the optional appendix. The rules for a second license in the document apply unchanged. A URL that names another license leaves the document unresolved, and a URL that names one of the identifiers does not select it, because the shared text itself can hold that URL.
+
+[Reconciliation](#contract-shared-text-agreement) compares the shared text with the declaration. Without a declaration that resolves, the component is `ambiguous` and shows the shared identifiers, and policy admits it only when the allow-list holds every one of them.
+
+Lessons learned: before this, such a document was recorded as unidentified, so the npm package `apsystems`, which declares `ISC` and ships the GPL-3.0 text, resolved `ISC`. And where the appendix let only the template of the deprecated `GPL-2.0` match, the document resolved that identifier alone, so packages that declare `GPL-2.0-or-later` and ship the GPL-2.0 text were reported as `conflict`.
 
 The normal scan preparation constructs one matcher from the active SPDX snapshot. Bundled data loads the embedded compressed corpus; `ol spdx update` installs a version-matched corpus; a custom or legacy directory without `license-texts.bin.br` remains valid for identifier and expression normalization but constructs an empty matcher. A present corpus whose version differs from `licenses.json` is rejected instead of combining two SPDX snapshots. Corpus format version 2 records the total UTF-8 template byte length so runtime loading can retain all templates in one exactly sized owned buffer; format version 1 remains readable for installed-data compatibility. Matcher construction happens once per active `SpdxData` instance and package-controlled document bytes are never retained by it.
 
@@ -337,7 +351,7 @@ stderr summary should include deprecated identifier warning counts.
 Each component JSON record retains every license claim once in `licenseCandidates`. Each candidate includes:
 
 - `source`
-- `kind`, such as `declared`, `concluded`, `expression`, `id`, `name`, `location`, or `license-set`
+- `kind`, such as `declared`, `concluded`, `expression`, `id`, `name`, `location`, `license-set`, or `shared-text`
 - `raw` and normalized SPDX expression when valid
 - classification `status`
 - `deprecated` and candidate `warnings`
@@ -401,6 +415,10 @@ Two valid expressions collapse to one when neither withdraws what the other stat
 It is restricted to a single license on one side, because two compound expressions can share a license and still require different terms: `MIT AND Unicode-3.0` and `MIT AND BSL-1.0` remain a disagreement. `WITH` binds to the license it modifies rather than acting as an operator, so `Apache-2.0 WITH LLVM-exception OR MIT` is not satisfied by a bare `Apache-2.0`, which is not among the options offered.
 
 The reconciled value is the expression that accounts for the other, never the narrower observation. That is also the safe direction for policy in both rules: an allow-list permitting only an unobserved `OR` option still passes, and every `AND` term the publisher required is still evaluated, whereas narrowing to the observed license would drop options in the first case and obligations in the second.
+
+<a id="contract-shared-text-agreement"></a>
+
+**A shared text is covered by an expression that names one of its licenses.** A [shared text](#contract-spdx-license-text-shared) states one of several licenses without saying which, so it never resolves a component and never changes the expression that does. It is compared with that expression: when the expression names none of the licenses, the status is `conflict`. The deprecated GNU identifiers name the text of the current ones, and a license with an exception names the text it modifies, because the exception is stated apart from the text. `LGPL-3.0` also covers the `GPL-3.0` text, which it incorporates and which GNU asks authors to ship beside it. The reverse is a conflict.
 
 The comparison stays deliberately shallow. Nothing is distributed, simplified, or interpreted beyond what the normalizer established, and relations Ol cannot decide this way remain `conflict` rather than becoming a guess. Equal sets written in a different order agree, and the reconciled value is the spelling of the first candidate in evidence order, which keeps the result deterministic.
 

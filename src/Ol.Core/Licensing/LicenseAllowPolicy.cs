@@ -208,6 +208,12 @@ public sealed class LicenseAllowPolicy
         {
             var normalized = component.GetCandidate(i).Normalized;
             if (normalized.IsEmpty) continue;
+            if (component.GetCandidate(i).Kind == LicenseCandidateKind.SharedText)
+            {
+                if (!IsAnyMemberAllowed(normalized.Span)) return false;
+                continue;
+            }
+
             if (SpdxExpression.TryEvaluatePolicy(normalized.Span, spdxLicenseIndex, allowedLicenses, out var allowed) && !allowed)
             {
                 return false;
@@ -383,21 +389,25 @@ public sealed class LicenseAllowPolicy
     /// <remarks>
     /// A listing leaves only the operator between its members unknown, and a listing whose every member the
     /// allow-list admits is admitted as a conjunction and as a disjunction alike, so no reading of it
-    /// violates the policy. Only a candidate Ol resolved as <see cref="LicenseCandidateKind.LicenseSet"/>
-    /// is read this way; a publisher's free-text semicolon is not a listing. Every candidate carrying a
-    /// value must clear the same bar, so a second source naming a forbidden license still fails the
+    /// violates the policy. The same holds for the licenses that share one text. Only a candidate Ol resolved
+    /// as <see cref="LicenseCandidateKind.LicenseSet"/> or <see cref="LicenseCandidateKind.SharedText"/> is read
+    /// this way; a publisher's free-text semicolon is not a listing. Every candidate carrying a value must clear the same bar, so a second source naming a forbidden license still fails the
     /// component. Status and evidence are left as collected, as a baseline acknowledgement leaves them.
     /// </remarks>
     private bool IsAllowedOnEveryReading(in ScanComponent component)
     {
         var stated = false;
         var candidateCount = component.CandidateCount;
+        var hasSharedText = false;
+        for (var i = 0; i < candidateCount; i++) hasSharedText |= component.GetCandidate(i).Kind == LicenseCandidateKind.SharedText;
         for (var i = 0; i < candidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
             if (candidate.Normalized.IsEmpty) continue;
+            // A claim that is no SPDX expression does not outweigh the text, as it does not outweigh a matched license.
+            if (hasSharedText && candidate.Kind is not (LicenseCandidateKind.LicenseSet or LicenseCandidateKind.SharedText) && candidate.Status is (LicenseStatus.Ambiguous or LicenseStatus.Invalid)) continue;
 
-            var allowed = candidate.Kind == LicenseCandidateKind.LicenseSet
+            var allowed = candidate.Kind is LicenseCandidateKind.LicenseSet or LicenseCandidateKind.SharedText
                 ? IsAllowedSet(candidate.Normalized.Span)
                 : SpdxExpression.TryEvaluatePolicy(candidate.Normalized.Span, spdxLicenseIndex, allowedLicenses, out var single) && single;
             if (!allowed) return false;
@@ -427,6 +437,17 @@ public sealed class LicenseAllowPolicy
             if (separator < 0) return true;
             value = value[(separator + 1)..];
         }
+    }
+
+    /// <summary>Reports whether the allow-list admits at least one of the licenses that share a text.</summary>
+    private bool IsAnyMemberAllowed(ReadOnlySpan<byte> value)
+    {
+        foreach (var range in value.Split((byte)';'))
+        {
+            if (SpdxExpression.TryEvaluatePolicy(value[range], spdxLicenseIndex, allowedLicenses, out var allowed) && allowed) return true;
+        }
+
+        return false;
     }
 
     private static ReadOnlySpan<char> TrimAsciiWhitespace(ReadOnlySpan<char> value)

@@ -37,6 +37,7 @@ public static class LicenseReconciler
         var matched = ArrayPool<Utf8Slice>.Shared.Rent(component.CandidateCount);
         LicenseCandidate? invalid = null;
         LicenseCandidate? ambiguous = null;
+        LicenseCandidate? sharedText = null;
         var hasError = false;
         var matchedCount = 0;
         var candidateWarnings = LicenseCandidateWarnings.None;
@@ -73,7 +74,8 @@ public static class LicenseReconciler
                         invalid ??= candidate;
                         break;
                     case LicenseStatus.Ambiguous:
-                        ambiguous ??= candidate;
+                        if (candidate.Kind == LicenseCandidateKind.SharedText) sharedText ??= candidate;
+                        else ambiguous ??= candidate;
                         break;
                     case LicenseStatus.Error:
                         hasError = true;
@@ -81,10 +83,14 @@ public static class LicenseReconciler
                 }
             }
 
+            var contradiction = matchedCount == 1 ? FindContradictingText(component, matched[0]) : default;
             var (license, status) = matchedCount switch
             {
+                1 when !contradiction.IsEmpty => (LicenseText.Conflict(matched[0], contradiction), LicenseStatus.Conflict),
                 1 => (matched[0], LicenseStatus.Matched),
                 > 1 => (LicenseText.Conflict(matched[0], matched[1]), LicenseStatus.Conflict),
+                // A text Ol read outranks a claim it could not read, as a single matched text does.
+                _ when sharedText is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Ambiguous),
                 _ when invalid is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Invalid),
                 _ when ambiguous is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Ambiguous),
                 _ when hasError => (default(Utf8Slice), LicenseStatus.Error),
@@ -98,6 +104,30 @@ public static class LicenseReconciler
             Array.Clear(matched, 0, matchedCount);
             ArrayPool<Utf8Slice>.Shared.Return(matched);
         }
+    }
+
+    /// <summary>
+    /// Finds a license text in the package that <paramref name="expression"/> does not account for.
+    /// </summary>
+    /// <returns>The identifiers that share the text, or an empty value when nothing contradicts the expression.</returns>
+    /// <remarks>
+    /// Which of the identifiers applies is unknown, so the text alone resolves nothing. That it is none of the
+    /// licenses the expression names is known, and staying silent about that let a package that declares ISC
+    /// and ships the GPL pass as ISC.
+    /// </remarks>
+    private static Utf8Slice FindContradictingText(in ScanComponent component, Utf8Slice expression)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var candidate = component.GetCandidate(i);
+            if (candidate.Kind == LicenseCandidateKind.SharedText
+                && !SpdxExpressionRelation.NamesSharedText(expression.Span, candidate.Normalized.Span))
+            {
+                return candidate.Normalized;
+            }
+        }
+
+        return default;
     }
 
     /// <summary>

@@ -334,12 +334,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
                 matcher.CorpusVersion));
         if (result.LicenseId is { } licenseId)
         {
-            return LicenseCandidateFactory.Create(
-                LicenseCandidateSource.PackageArtifact,
-                LicenseCandidateKind.License,
-                Utf8Slice.FromString(licenseId),
-                spdxLicenseIndex,
-                evidence);
+            return LicenseCandidateFactory.CreateFromDocument(licenseId, result.MatchKind, spdxLicenseIndex, evidence);
         }
 
         return new LicenseCandidate(

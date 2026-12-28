@@ -81,7 +81,7 @@ Every component has one status:
 | `matched` | Evidence resolves to one valid SPDX expression. |
 | `conflict` | Valid evidence sources disagree. |
 | `unknown` | Collection completed but yielded no usable license information. |
-| `ambiguous` | License text exists but cannot be normalized without guessing. |
+| `ambiguous` | License text exists but cannot be normalized to one expression without guessing. |
 | `invalid` | A claimed SPDX expression is invalid or names an unknown identifier. |
 | `error` | Required evidence collection or processing failed and no other evidence resolved the license. |
 

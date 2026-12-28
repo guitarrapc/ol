@@ -40,14 +40,15 @@ internal sealed class SpdxLicenseTemplateProgram
     /// characters, which is what lets the words found by <see cref="FindRequiredWords"/> select it.
     /// </param>
     /// <param name="strict">Whether only the differences the SPDX matching guidelines name are accepted.</param>
-    public static SpdxLicenseTemplateProgram Compile(ReadOnlySpan<char> template, bool contained = false, bool strict = false)
+    /// <param name="licenseId">The license of the template, which selects how its copyright notice is read.</param>
+    public static SpdxLicenseTemplateProgram Compile(ReadOnlySpan<char> template, bool contained = false, bool strict = false, string licenseId = "")
     {
         var literals = new StringBuilder(template.Length);
         var scopes = new Stack<List<Node>>();
         var nodes = new List<Node>();
         if (contained) nodes.Add(ParseExpression(@"(.*\W)?", literals));
         nodes.Add(Node.Run(CharacterClass.Whitespace, 0));
-        var reader = new TemplateReader(template, strict);
+        var reader = new TemplateReader(template, strict, licenseId);
         while (reader.Read())
         {
             switch (reader.Kind)
@@ -94,13 +95,14 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <param name="second">The longest such word that differs from <paramref name="longest"/>, folded, or an empty string.</param>
     /// <param name="requiredLength">The <see cref="CountText">text</see> the template requires outside optional rules and variables.</param>
     /// <param name="strict">Whether the words are the ones a strictly compiled template requires.</param>
+    /// <param name="licenseId">The license of the template, as given to <see cref="Compile"/>.</param>
     /// <exception cref="ArgumentException">The template is malformed or uses unsupported syntax.</exception>
-    public static void FindRequiredWords(ReadOnlySpan<char> template, out string longest, out string second, out int requiredLength, bool strict = false)
+    public static void FindRequiredWords(ReadOnlySpan<char> template, out string longest, out string second, out int requiredLength, bool strict = false, string licenseId = "")
     {
         ReadOnlySpan<char> best = default;
         ReadOnlySpan<char> runnerUp = default;
         requiredLength = 0;
-        var reader = new TemplateReader(template, strict);
+        var reader = new TemplateReader(template, strict, licenseId);
         while (reader.Read())
         {
             if (reader.Kind == PartKind.Variable)
@@ -125,10 +127,11 @@ internal sealed class SpdxLicenseTemplateProgram
     /// every rule adds a zero, which ends a run of words, so that a run is text the template states itself.
     /// </param>
     /// <param name="words">The list that receives the word hashes.</param>
-    public static void ReadWords(ReadOnlySpan<char> template, bool acrossRules, List<ulong> words)
+    /// <param name="licenseId">The license of the template, as given to <see cref="Compile"/>.</param>
+    public static void ReadWords(ReadOnlySpan<char> template, bool acrossRules, List<ulong> words, string licenseId = "")
     {
         // Strictness changes marks and spellings, not which words a template has.
-        var reader = new TemplateReader(template, strict: false);
+        var reader = new TemplateReader(template, strict: false, licenseId);
         while (reader.Read())
         {
             if (reader.Kind == PartKind.Literal) SpdxLicenseTextPassages.AddWords(reader.Text, words);
@@ -185,6 +188,59 @@ internal sealed class SpdxLicenseTemplateProgram
     /// <remarks>Line wrapping differs between a template and a document, so those characters say nothing about how much text there is.</remarks>
     public static int CountText(ReadOnlySpan<char> text)
         => text.Length - text.Count(' ') - text.Count('\n') - text.Count('\r') - text.Count('\t');
+
+    /// <summary>Measures the text of a folded document so that every accepted way to write it has the same length.</summary>
+    /// <remarks>
+    /// A document is compared with the space another license needs inside it. An equivalent spelling therefore
+    /// counts as the shortest one of its group, adjacent quotation marks count as one, and whitespace does not
+    /// count. Measuring a template with <see cref="MeasureRequiredText"/> applies the same rules, so a
+    /// document that writes a word shorter than the template does not appear to have less room.
+    /// </remarks>
+    /// <param name="text">The text, with its marks already erased.</param>
+    /// <param name="strict">Whether only the spellings of the SPDX matching guidelines are equivalent.</param>
+    public static int MeasureText(ReadOnlySpan<char> text, bool strict)
+    {
+        var measured = 0;
+        for (var position = 0; position < text.Length;)
+        {
+            var kind = Classify(text[position]);
+            var start = position;
+            if (kind is CharacterKind.Word or CharacterKind.Other
+                && SpdxLicenseTextEquivalents.TryFindAt(text, position, strict, out var group, out var length))
+            {
+                measured += SpdxLicenseTextEquivalents.GetShortestLength(group);
+                position += length;
+                continue;
+            }
+
+            position++;
+            if (kind == CharacterKind.Other)
+            {
+                measured++;
+                continue;
+            }
+
+            // The rest of a word begins no spelling, and a run of the other kinds counts the same as its start.
+            while (position < text.Length && Classify(text[position]) == kind) position++;
+            if (kind == CharacterKind.Word) measured += position - start;
+            else if (kind == CharacterKind.Quotation) measured++;
+        }
+
+        return measured;
+    }
+
+    /// <summary>Measures the text a template requires outside optional rules and variables, as <see cref="MeasureText"/> measures a document.</summary>
+    public static int MeasureRequiredText(ReadOnlySpan<char> template, bool strict, string licenseId)
+    {
+        var measured = 0;
+        var reader = new TemplateReader(template, strict, licenseId);
+        while (reader.Read())
+        {
+            if (reader.Kind == PartKind.Literal && reader.OptionalDepth == 0) measured += MeasureText(reader.Text, strict);
+        }
+
+        return measured;
+    }
 
     /// <summary>Tests whether a character continues a word of the folded document.</summary>
     public static bool IsWordPart(char value) => Classify(value) == CharacterKind.Word;
@@ -632,18 +688,28 @@ internal sealed class SpdxLicenseTemplateProgram
 
     /// <summary>Reads a template as literal text and rules.</summary>
     /// <remarks>Compiling and anchor selection both read through this type, so they cannot divide a template differently.</remarks>
-    private ref struct TemplateReader(ReadOnlySpan<char> template, bool strict)
+    private ref struct TemplateReader(ReadOnlySpan<char> template, bool strict, string licenseId)
     {
         /// <summary>The copyright notice that the <c>WTFPL</c> template states as text of the license.</summary>
         /// <remarks>
         /// The SPDX matching guidelines ignore copyright notices, and a template marks one with a variable.
-        /// This template does not, so the notice is read as the variable below, which accepts one line.
+        /// This template does not, so the notice is read as the variable below. It accepts the form of a notice
+        /// and not any line, because a line may also state terms: a year is required, a name has at most four
+        /// words, and nothing may follow a sentence, a comma or the address. Its spaces are written out, because
+        /// a wildcard would accept every line break other than a line feed.
         /// </remarks>
+        private const string UnmarkedNoticeLicenseId = "WTFPL";
         private const string UnmarkedNotice = "Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>";
-        private const string UnmarkedNoticeRule = $@"var;name=""copyright"";original=""{UnmarkedNotice}"";match=""Copyright[^\n]{{0,200}}""";
+        private const string NoticeYears = @"[0-9]{4}([ \t]*[,-][ \t]*([0-9]{2,4}|present))*,?";
+        // Only an abbreviation such as "Inc." or an initial may have a period or a comma beside it.
+        private const string NoticeWord = @"([\w&'/+-]+(\.[\w&'/+-]+)*|\w{1,4}\.)";
+        private const string NoticeName = NoticeWord + @"([ \t]+" + NoticeWord + @"|,[ \t]*\w{1,4}\.){0,3}\.?";
+        private const string UnmarkedNoticeRule = @"var;name=""copyright"";original=""" + UnmarkedNotice
+            + @""";match=""Copyright([ \t]*(\(c\)|" + "\u00a9" + @"))?[ \t]*" + NoticeYears + @"[ \t]+(by[ \t]+)?" + NoticeName + @"([ \t]*<[^<>\s]{1,100}>)?""";
 
         private readonly ReadOnlySpan<char> template = template;
         private readonly bool strict = strict;
+        private readonly bool hasUnmarkedNotice = licenseId == UnmarkedNoticeLicenseId;
         private int position;
 
         public PartKind Kind { get; private set; }
@@ -682,7 +748,7 @@ internal sealed class SpdxLicenseTemplateProgram
                 : position + 2 < template.Length && template[position + 2] == '<' ? 1 : 0;
             if (literalLength != 0)
             {
-                var notice = template.Slice(position, literalLength).IndexOf(UnmarkedNotice);
+                var notice = hasUnmarkedNotice ? template.Slice(position, literalLength).IndexOf(UnmarkedNotice) : -1;
                 if (notice == 0)
                 {
                     Kind = PartKind.Variable;

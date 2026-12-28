@@ -9,7 +9,7 @@ namespace Ol.Tests;
 
 public sealed class ScanExecutionArtifactTests
 {
-    private const string MitLicense = """
+    internal const string MitLicense = """
         MIT License
 
         Copyright (c) Example

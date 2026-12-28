@@ -54,7 +54,7 @@ internal sealed class SpdxLicenseTemplateProgram
             switch (reader.Kind)
             {
                 case PartKind.Literal:
-                    AddLiteral(nodes, literals, reader.Text, strict);
+                    AddLiteral(nodes, literals, reader.Text, reader.StartsTemplate, reader.EndsTemplate, strict);
                     if (reader.EndsWithOmittablePeriod)
                     {
                         nodes.Add(Node.Run(CharacterClass.Whitespace, 0));
@@ -189,57 +189,40 @@ internal sealed class SpdxLicenseTemplateProgram
     public static int CountText(ReadOnlySpan<char> text)
         => text.Length - text.Count(' ') - text.Count('\n') - text.Count('\r') - text.Count('\t');
 
-    /// <summary>Measures the text of a folded document so that every accepted way to write it has the same length.</summary>
-    /// <remarks>
-    /// A document is compared with the space another license needs inside it. An equivalent spelling therefore
-    /// counts as the shortest one of its group, adjacent quotation marks count as one, and whitespace does not
-    /// count. Measuring a template with <see cref="MeasureRequiredText"/> applies the same rules, so a
-    /// document that writes a word shorter than the template does not appear to have less room.
-    /// </remarks>
-    /// <param name="text">The text, with its marks already erased.</param>
-    /// <param name="strict">Whether only the spellings of the SPDX matching guidelines are equivalent.</param>
-    public static int MeasureText(ReadOnlySpan<char> text, bool strict)
+    /// <summary>Measures the text a template requires outside optional rules and variables.</summary>
+    /// <remarks>It reads the spellings and the quotation marks that <see cref="Compile"/> compiles, so no match consumes less than it reports.</remarks>
+    /// <param name="template">The template.</param>
+    /// <param name="strict">Whether the template is compiled strictly.</param>
+    /// <param name="licenseId">The license of the template, as given to <see cref="Compile"/>.</param>
+    public static SpdxLicenseRequiredText MeasureRequiredText(ReadOnlySpan<char> template, bool strict, string licenseId)
     {
-        var measured = 0;
-        for (var position = 0; position < text.Length;)
-        {
-            var kind = Classify(text[position]);
-            var start = position;
-            if (kind is CharacterKind.Word or CharacterKind.Other
-                && SpdxLicenseTextEquivalents.TryFindAt(text, position, strict, out var group, out var length))
-            {
-                measured += SpdxLicenseTextEquivalents.GetShortestLength(group);
-                position += length;
-                continue;
-            }
-
-            position++;
-            if (kind == CharacterKind.Other)
-            {
-                measured++;
-                continue;
-            }
-
-            // The rest of a word begins no spelling, and a run of the other kinds counts the same as its start.
-            while (position < text.Length && Classify(text[position]) == kind) position++;
-            if (kind == CharacterKind.Word) measured += position - start;
-            else if (kind == CharacterKind.Quotation) measured++;
-        }
-
-        return measured;
-    }
-
-    /// <summary>Measures the text a template requires outside optional rules and variables, as <see cref="MeasureText"/> measures a document.</summary>
-    public static int MeasureRequiredText(ReadOnlySpan<char> template, bool strict, string licenseId)
-    {
-        var measured = 0;
+        var fixedLength = 0;
+        var spellings = new List<SpdxRequiredSpelling>();
         var reader = new TemplateReader(template, strict, licenseId);
         while (reader.Read())
         {
-            if (reader.Kind == PartKind.Literal && reader.OptionalDepth == 0) measured += MeasureText(reader.Text, strict);
+            if (reader.Kind != PartKind.Literal || reader.OptionalDepth != 0) continue;
+            var literal = reader.Text;
+            var previous = CharacterKind.Whitespace;
+            for (var position = 0; position < literal.Length;)
+            {
+                if (SpdxLicenseTextEquivalents.TryFindAt(literal, position, strict, out var group, out var length))
+                {
+                    var index = spellings.FindIndex(spelling => spelling.Group == group);
+                    if (index < 0) spellings.Add(new SpdxRequiredSpelling(group, 1));
+                    else spellings[index] = spellings[index] with { Count = spellings[index].Count + 1 };
+                    position += length;
+                    previous = CharacterKind.Other;
+                    continue;
+                }
+
+                var kind = Classify(literal[position++]);
+                if (kind != CharacterKind.Whitespace && (kind != CharacterKind.Quotation || previous != CharacterKind.Quotation)) fixedLength++;
+                previous = kind;
+            }
         }
 
-        return measured;
+        return new SpdxLicenseRequiredText(fixedLength, [.. spellings]);
     }
 
     /// <summary>Tests whether a character continues a word of the folded document.</summary>
@@ -312,7 +295,7 @@ internal sealed class SpdxLicenseTemplateProgram
     }
 
     /// <summary>Compiles literal template text with SPDX's whitespace- and quotation-insensitive comparison.</summary>
-    private static void AddLiteral(List<Node> nodes, StringBuilder literals, ReadOnlySpan<char> literal, bool strict)
+    private static void AddLiteral(List<Node> nodes, StringBuilder literals, ReadOnlySpan<char> literal, bool startsTemplate, bool endsTemplate, bool strict)
     {
         var start = 0;
         for (var position = 0; position < literal.Length;)
@@ -323,13 +306,13 @@ internal sealed class SpdxLicenseTemplateProgram
                 continue;
             }
 
-            AddLiteral(nodes, literals, literal, start, position, strict);
+            AddLiteral(nodes, literals, literal, start, position, startsTemplate, endsTemplate, strict);
             nodes.Add(CreateEquivalent(group, literals));
             position += length;
             start = position;
         }
 
-        AddLiteral(nodes, literals, literal, start, literal.Length, strict);
+        AddLiteral(nodes, literals, literal, start, literal.Length, startsTemplate, endsTemplate, strict);
     }
 
     /// <summary>Compiles one spelling into the alternatives the SPDX matching guidelines make equivalent to it.</summary>
@@ -355,7 +338,7 @@ internal sealed class SpdxLicenseTemplateProgram
     }
 
     /// <summary>Compiles a part of a literal, reading the characters beside the part to decide which whitespace is required.</summary>
-    private static void AddLiteral(List<Node> nodes, StringBuilder literals, ReadOnlySpan<char> literal, int start, int end, bool strict)
+    private static void AddLiteral(List<Node> nodes, StringBuilder literals, ReadOnlySpan<char> literal, int start, int end, bool startsTemplate, bool endsTemplate, bool strict)
     {
         var tokens = new LiteralTokenizer(literal, start, end);
         while (tokens.Read())
@@ -366,10 +349,12 @@ internal sealed class SpdxLicenseTemplateProgram
                     nodes.Add(Node.Run(CharacterClass.Whitespace, tokens.Required ? 1 : 0));
                     break;
                 case TokenKind.Quotation:
-                    // Inside a word the mark is an apostrophe, which emphasis does not replace.
-                    var apostrophe = tokens.Start > 0 && IsWordPart(literal[tokens.Start - 1])
-                        && tokens.Start + tokens.Length < literal.Length && IsWordPart(literal[tokens.Start + tokens.Length]);
-                    nodes.Add(Node.Run(strict || apostrophe ? CharacterClass.Quotation : CharacterClass.QuotationOrEmphasis, 1));
+                    // Inside a word the mark is an apostrophe, which emphasis does not replace. A rule beside the
+                    // literal may accept a word, so the mark quotes only when the literal itself shows its outer side.
+                    var next = tokens.Start + tokens.Length;
+                    var quotes = (tokens.Start == 0 ? startsTemplate : !IsWordPart(literal[tokens.Start - 1]))
+                        || (next == literal.Length ? endsTemplate : !IsWordPart(literal[next]));
+                    nodes.Add(Node.Run(strict || !quotes ? CharacterClass.Quotation : CharacterClass.QuotationOrEmphasis, 1));
                     break;
                 default:
                     var offset = literals.Length;
@@ -695,15 +680,21 @@ internal sealed class SpdxLicenseTemplateProgram
         /// The SPDX matching guidelines ignore copyright notices, and a template marks one with a variable.
         /// This template does not, so the notice is read as the variable below. It accepts the form of a notice
         /// and not any line, because a line may also state terms: a year is required, a name has at most four
-        /// words, and nothing may follow a sentence, a comma or the address. Its spaces are written out, because
+        /// words, and nothing but the address may follow a period or a comma of the name. Its spaces are written out, because
         /// a wildcard would accept every line break other than a line feed.
         /// </remarks>
         private const string UnmarkedNoticeLicenseId = "WTFPL";
         private const string UnmarkedNotice = "Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>";
         private const string NoticeYears = @"[0-9]{4}([ \t]*[,-][ \t]*([0-9]{2,4}|present))*,?";
-        // Only an abbreviation such as "Inc." or an initial may have a period or a comma beside it.
-        private const string NoticeWord = @"([\w&'/+-]+(\.[\w&'/+-]+)*|\w{1,4}\.)";
-        private const string NoticeName = NoticeWord + @"([ \t]+" + NoticeWord + @"|,[ \t]*\w{1,4}\.){0,3}\.?";
+        private const string NoticeSpace = @"[ \t]+";
+        private const string NoticeInitial = @"\w\." + NoticeSpace;
+        private const string NoticeWord = @"(\w+([&'-]\w+)*|&)";
+        // Only an initial before the first or the last word may have a period inside a name. Any other word with
+        // a period ends the notice, so that "Doe. No resale" and "Inc. No resale" are not read as names.
+        private const string NoticeName = "(" + NoticeWord + "(" + NoticeSpace + NoticeWord + "){0,3}"
+            + "|" + NoticeInitial + NoticeWord + "(" + NoticeSpace + NoticeWord + "){0,2}"
+            + "|" + NoticeInitial + NoticeInitial + NoticeWord + "(" + NoticeSpace + NoticeWord + ")?"
+            + "|" + NoticeWord + NoticeSpace + NoticeInitial + NoticeWord + ")" + @"(,[ \t]*\w{1,4}\.|\.)?";
         private const string UnmarkedNoticeRule = @"var;name=""copyright"";original=""" + UnmarkedNotice
             + @""";match=""Copyright([ \t]*(\(c\)|" + "\u00a9" + @"))?[ \t]*" + NoticeYears + @"[ \t]+(by[ \t]+)?" + NoticeName + @"([ \t]*<[^<>\s]{1,100}>)?""";
 

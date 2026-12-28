@@ -1192,8 +1192,111 @@ public sealed class SpdxLicenseTextMatcherTests
         => await AssertToleratedAsync("provided \"AS IS\" to you", text, expected);
 
     [Test]
-    public async Task Match_EmphasisInPlaceOfAnApostrophe_ResolvesNothing()
-        => await AssertToleratedAsync("the licensor's terms", "the licensor*s terms", false);
+    [Arguments("the licensor's terms")]
+    [Arguments("the <<var;name=\"owner\";original=\"licensor\";match=\"licensor\">>'s terms")]
+    [Arguments("the licensor'<<var;name=\"owner\";original=\"s\";match=\"s\">> terms")]
+    [Arguments("the <<var;name=\"a\";original=\"licensor\";match=\"licensor\">>'<<var;name=\"b\";original=\"s\";match=\"s\">> terms")]
+    [Arguments("the licensor<<beginOptional>>'s<<endOptional>> terms")]
+    [Arguments("the <<beginOptional>>licensor<<endOptional>>'s terms")]
+    [Arguments("the licensor<<beginOptional>>'<<endOptional>>s terms")]
+    public async Task Match_EmphasisInPlaceOfAnApostrophe_ResolvesNothing(string template)
+    {
+        foreach (var strict in (bool[])[false, true])
+        {
+            var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template)], strict: strict);
+
+            await Assert.That(matcher.TryMatch("the licensor's terms"u8, out _)).IsTrue();
+            await Assert.That(matcher.TryMatch("the licensor*s terms"u8, out _)).IsFalse();
+        }
+    }
+
+    [Test]
+    [Arguments("Here \"<<var;name=\"a\";original=\"\";match=\"[a-z ]+\">>\" is provided")]
+    [Arguments("Here \"<<beginOptional>>the software<<endOptional>>\" is provided")]
+    [Arguments("Here <<beginOptional>> \"the software\" <<endOptional>> is provided")]
+    public async Task Match_EmphasisAroundARule_StandsForTheQuotationMarks(string template)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", template)]);
+
+        await Assert.That(matcher.TryMatch("Here *the software* is provided"u8, out _)).IsTrue();
+    }
+
+    /// <summary>A spelling that begins in one part of a document and ends in another belongs to neither license.</summary>
+    [Test]
+    [Arguments("Commercial use forbidden by copyright", "Holder may redistribute freely", "Commercial use forbidden by copyright\nHolder may redistribute freely")]
+    [Arguments("Commercial use forbidden", "Copyright <<beginOptional>>registered <<endOptional>>holder grants permission", "Commercial use forbidden\nCopyright holder grants permission")]
+    [Arguments("Commercial use forbidden", "Acknowledge<<beginOptional>>s<<endOptional>>ment is required", "Commercial use forbidden\nAcknowledgement is required")]
+    [Arguments("Commercial use is non", "infringement of nothing at all", "Commercial use is non\ninfringement of nothing at all")]
+    [Arguments("Commercial use forbidden\"", "\"Everyone\" may redistribute freely", "Commercial use forbidden\"\"Everyone\" may redistribute freely")]
+    public async Task Match_SpellingAcrossABoundary_NeverHidesAnotherLicense(string inner, string outer, string text)
+    {
+        foreach (var strict in (bool[])[false, true])
+        {
+            var matcher = new SpdxLicenseTextMatcher("test",
+                [new("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>" + outer), new("Inner", inner)], strict: strict);
+
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId)).IsFalse().Because(licenseId);
+        }
+    }
+
+    [Test]
+    public async Task Match_TemplateDividedIntoLiteralsAndRules_AnswersLikeTheUndividedOne()
+    {
+        string[] words = ["and", "&", "copyright", "holder", "owner", "sub-license", "sublicense", "non", "infringement", "non-infringement", "noninfringement", "acknowledgement", "(c)", "\u00a9", "\"as is\"", "licensor's", "terms", "use"];
+        var random = new Random(20261228);
+        var wrong = new List<string>();
+        for (var iteration = 0; iteration < 3000; iteration++)
+        {
+            var inner = Write("inner");
+            var outer = Write("outer");
+            // The document holds both texts apart from each other, so the outer license never resolves alone.
+            var matcher = new SpdxLicenseTextMatcher("test",
+                [new("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>" + Divide(outer, out var outerDivided)), new("Inner", Divide(inner, out var innerDivided))]);
+            var document = Respell(inner, innerDivided) + " " + Respell(outer, outerDivided);
+            if (matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var licenseId)) wrong.Add($"{licenseId}: {document}");
+            // The same emphasis is refused in every division of the apostrophe.
+            var alone = new SpdxLicenseTextMatcher("test", [new("Example", Divide("the licensor's " + outer, out _))]);
+            if (!alone.TryMatch(Encoding.UTF8.GetBytes("the licensor's " + outer), out _)) wrong.Add($"not matched: {outer}");
+            if (alone.TryMatch(Encoding.UTF8.GetBytes("the licensor*s " + outer), out _)) wrong.Add($"apostrophe: {outer}");
+        }
+
+        await Assert.That(string.Join('\n', wrong.Take(5))).IsEqualTo("");
+
+        string Write(string name)
+        {
+            var text = new StringBuilder(words[random.Next(words.Length)]);
+            for (var count = random.Next(2, 6); count > 0; count--) text.Append(' ').Append(words[random.Next(words.Length)]);
+            return text.Append(' ').Append(name).Append("text ").Append(words[random.Next(words.Length)]).ToString();
+        }
+
+        // Puts a part of the text into a rule that accepts exactly that part.
+        string Divide(string text, out bool divided)
+        {
+            var start = random.Next(text.Length);
+            var length = random.Next(1, text.Length - start + 1);
+            var part = text.Substring(start, length);
+            var kind = random.Next(3);
+            divided = kind != 0;
+            return kind switch
+            {
+                0 => text,
+                1 => $"{text[..start]}<<beginOptional>>{part}<<endOptional>>{text[(start + length)..]}",
+                _ => $"{text[..start]}<<var;name=\"d\";original=\"\";match=\"{Regex.Escape(part).Replace("\"", "['`]", StringComparison.Ordinal)}\">>{text[(start + length)..]}",
+            };
+        }
+
+        // A rule accepts a divided spelling only as written, so only an undivided text takes other spellings.
+        string Respell(string text, bool divided)
+        {
+            if (divided) return text;
+            foreach (var (one, other) in ((string, string)[])[("and", "&"), ("sub-license", "sublicense"), ("non-infringement", "noninfringement"), ("acknowledgement", "acknowledgment"), ("(c)", "\u00a9"), ("copyright holder", "copyright owner"), ("\"", "``")])
+            {
+                text = random.Next(2) == 0 ? text.Replace(one, other, StringComparison.Ordinal) : text.Replace(other, one, StringComparison.Ordinal);
+            }
+
+            return text;
+        }
+    }
 
     [Test]
     [Arguments("NON-INFRINGEMENT", true)]
@@ -1229,6 +1332,16 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("Copyright \u00a9 2025 Example Inc.", true)]
     [Arguments("Copyright (c) 2013-2016, 2020 by J. O'Example-Name <https://example.com/>", true)]
     [Arguments("Copyright 2014 Example, Inc.", true)]
+    [Arguments("Copyright 2014 John D. Example", true)]
+    [Arguments("Copyright 2014 Example & Sons", true)]
+    [Arguments("Copyright 2014 J. R. Example Jr.", true)]
+    [Arguments("Copyright 2014 John Doe. No resale.", false)]
+    [Arguments("Copyright 2014 Example Inc. No resale.", false)]
+    [Arguments("Copyright 2014 Example, Inc. No resale.", false)]
+    [Arguments("Copyright 2014 John D. No resale.", false)]
+    [Arguments("Copyright 2014 John Doe.No resale.", false)]
+    [Arguments("Copyright 2014 Doe - no resale", false)]
+    [Arguments("Copyright 2014 Doe/no resale", false)]
     [Arguments("Copyright 2014 One Two Three Four", true)]
     [Arguments("Copyright 2014 One Two Three Four Five", false)]
     [Arguments("Copyright 2014 commercial use is prohibited", true)] // The documented limit: four words in place of a name.
@@ -1577,7 +1690,7 @@ public sealed class SpdxLicenseTextMatcherTests
                 SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length);
                 return length;
             }).ToArray();
-            var measured = templates.Select(static template => SpdxLicenseTemplateProgram.MeasureRequiredText(template.Template, strict: false, template.LicenseId)).ToArray();
+            var measures = templates.Select(static template => SpdxLicenseTemplateProgram.MeasureRequiredText(template.Template, strict: false, template.LicenseId)).ToArray();
             foreach (var original in documents)
             {
                 var document = string.Concat(original.Select(value => value switch
@@ -1597,8 +1710,8 @@ public sealed class SpdxLicenseTextMatcherTests
                 {
                     var most = matching.Max(index => required[index]);
                     var best = matching.Where(index => required[index] == most).ToArray();
-                    var remaining = SpdxLicenseTemplateProgram.MeasureText(folded, strict: false) - measured[best[0]];
-                    if (best.Length == 1 && !Enumerable.Range(0, programs.Length).Any(index => index != best[0] && measured[index] <= remaining && contained[index].IsMatch(folded, long.MaxValue, out _, out _)))
+                    var remaining = SpdxLicenseTemplateProgram.CountText(folded) - measures[best[0]].GetShortestLengthIn(folded);
+                    if (best.Length == 1 && !Enumerable.Range(0, programs.Length).Any(index => index != best[0] && measures[index].GetShortestLengthIn(folded) <= remaining && contained[index].IsMatch(folded, long.MaxValue, out _, out _)))
                     {
                         expected = templates[best[0]].LicenseId;
                     }

@@ -33,10 +33,8 @@ internal static class SpdxLicenseTextEquivalents
 
     // Indexed by the first character of a form, so a template character that begins none costs one lookup.
     private static readonly FrozenDictionary<char, int[]> GroupsByFirstCharacter = CreateIndex();
-    // Tells from three ASCII characters of either case that no form begins with them, which is so for most words.
-    private static readonly bool[] Beginnings = CreateBeginnings();
     private static readonly FrozenDictionary<string, string[]> SelectingWords = CreateSelectingWords();
-    private static readonly int[] ShortestLengths = Array.ConvertAll(Groups, static group => group.Min(static form => form.Length - form.Count(static value => value == ' ')));
+    private static readonly string[][] FormsByLength = Array.ConvertAll(Groups, static group => group.OrderBy(MeasureLength).ToArray());
 
     /// <summary>Gets the words one of which every document contains that matches a template requiring the given word.</summary>
     /// <remarks>
@@ -56,7 +54,38 @@ internal static class SpdxLicenseTextEquivalents
     public static string[] GetForms(int group) => Groups[group];
 
     /// <summary>Gets the number of characters other than spaces in the shortest form of a group.</summary>
-    public static int GetShortestLength(int group) => ShortestLengths[group];
+    public static int GetShortestLength(int group) => MeasureLength(FormsByLength[group][0]);
+
+    /// <summary>Gets the length of the shortest form of a group that a folded text contains, or of the shortest form when it contains none.</summary>
+    /// <remarks>A form counts wherever its characters stand, so the result is never more than what a template consumes there.</remarks>
+    public static int GetShortestLengthIn(ReadOnlySpan<char> foldedText, int group)
+    {
+        foreach (var form in FormsByLength[group])
+        {
+            if (Contains(foldedText, form)) return MeasureLength(form);
+        }
+
+        return GetShortestLength(group);
+    }
+
+    private static int MeasureLength(string form) => form.Length - form.AsSpan().Count(' ');
+
+    /// <summary>Tests whether a folded text contains a form, with any whitespace where the form has a space.</summary>
+    private static bool Contains(ReadOnlySpan<char> foldedText, string form)
+    {
+        var space = form.IndexOf(' ');
+        if (space < 0) return foldedText.IndexOf(form) >= 0;
+        var first = form.AsSpan(0, space);
+        var second = form.AsSpan(space + 1);
+        while (true)
+        {
+            var index = foldedText.IndexOf(first);
+            if (index < 0) return false;
+            foldedText = foldedText[(index + first.Length)..];
+            var rest = foldedText.TrimStart();
+            if (rest.Length != foldedText.Length && rest.StartsWith(second)) return true;
+        }
+    }
 
     /// <summary>Finds the form that literal template text spells at a position.</summary>
     /// <param name="literal">The literal text.</param>
@@ -68,12 +97,6 @@ internal static class SpdxLicenseTextEquivalents
     {
         group = 0;
         length = 0;
-        if (position + 2 < literal.Length)
-        {
-            var (first, second, third) = (literal[position], literal[position + 1], literal[position + 2]);
-            if ((first | second | third) < 128 && !Beginnings[IndexBeginning(first, second, third)]) return false;
-        }
-
         if (!GroupsByFirstCharacter.TryGetValue(SpdxLicenseTemplateProgram.Fold(literal[position]), out var candidates)) return false;
         foreach (var candidate in candidates)
         {
@@ -128,24 +151,6 @@ internal static class SpdxLicenseTextEquivalents
 
         return index.ToFrozenDictionary(static pair => pair.Key, static pair => pair.Value.ToArray());
     }
-
-    private static bool[] CreateBeginnings()
-    {
-        var beginnings = new bool[32 * 32 * 32];
-        foreach (var group in Groups)
-        {
-            foreach (var form in group)
-            {
-                if (form.Length > 2) beginnings[IndexBeginning(form[0], form[1], form[2])] = true;
-                else beginnings.AsSpan(IndexBeginning(form[0], '\0', '\0'), 32 * 32).Fill(true);
-            }
-        }
-
-        return beginnings;
-    }
-
-    /// <summary>Indexes three characters by the bits that upper and lower case share.</summary>
-    private static int IndexBeginning(char first, char second, char third) => ((first & 31) << 10) | ((second & 31) << 5) | (third & 31);
 
     /// <summary>Maps every word of a form to the longest word of each form of the groups that have the word.</summary>
     private static FrozenDictionary<string, string[]> CreateSelectingWords()

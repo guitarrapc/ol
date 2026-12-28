@@ -418,21 +418,23 @@ public sealed class SpdxLicenseTextMatcher
     /// </remarks>
     private bool HoldsAnotherLicenseText(int best, bool[] candidates, ReadOnlySpan<char> foldedText)
     {
-        // Lengths are measured the same way in every spelling, unlike the length that ranks two matching templates.
-        // The plain count is never smaller than the measured one, so it settles most candidates without measuring the document.
-        var remaining = SpdxLicenseTemplateProgram.CountText(foldedText) - patterns[best].GetMeasuredLength(templateBytes);
+        var length = SpdxLicenseTemplateProgram.CountText(foldedText);
+        var own = patterns[best].GetRequiredText(templateBytes);
+        var remaining = length - own.GetShortestLength();
         var measured = false;
         for (var index = 0; index < patterns.Length; index++)
         {
             if (index == best || !candidates[index]) continue;
-            var needed = patterns[index].GetMeasuredLength(templateBytes);
-            if (needed <= remaining && !measured)
+            var other = patterns[index].GetRequiredText(templateBytes);
+            // The shortest spellings settle most candidates, and only then is the document searched for the ones it uses.
+            if (other.GetShortestLength() > remaining) continue;
+            if (!measured)
             {
-                remaining = SpdxLicenseTemplateProgram.MeasureText(foldedText, strict) - patterns[best].GetMeasuredLength(templateBytes);
+                remaining = length - own.GetShortestLengthIn(foldedText);
                 measured = true;
             }
 
-            if (needed > remaining) continue;
+            if (other.GetShortestLengthIn(foldedText) > remaining) continue;
             if (patterns[index].IsMatch(foldedText, templateBytes, contained: true, out var exhausted) || exhausted) return true;
         }
 
@@ -587,7 +589,7 @@ public sealed class SpdxLicenseTextMatcher
         private SpdxLicenseTemplateProgram? program;
         private SpdxLicenseTemplateProgram? containedProgram;
         private ulong[]? ownRuns;
-        private int measuredLength;
+        private SpdxLicenseRequiredText? requiredText;
 
         public TemplatePattern(string licenseId, string template, RequiredAnchors anchors, bool strict)
         {
@@ -632,18 +634,23 @@ public sealed class SpdxLicenseTextMatcher
             }
         }
 
-        /// <summary>Gets the length of the required text as <see cref="SpdxLicenseTemplateProgram.MeasureRequiredText"/> measures it, on first use.</summary>
-        public int GetMeasuredLength(byte[]? templateBytes)
+        /// <summary>Gets the measure of the text the template requires, read on first use.</summary>
+        public SpdxLicenseRequiredText GetRequiredText(byte[]? templateBytes)
         {
-            // Zero marks a length not measured yet. Threads that race measure the same value.
-            var current = measuredLength;
-            if (current != 0) return current;
-            if (template is not null) return measuredLength = SpdxLicenseTemplateProgram.MeasureRequiredText(template, strict, LicenseId);
+            var current = Volatile.Read(ref requiredText);
+            if (current is not null) return current;
+            var created = MeasureRequiredText(templateBytes);
+            return Interlocked.CompareExchange(ref requiredText, created, null) ?? created;
+        }
+
+        private SpdxLicenseRequiredText MeasureRequiredText(byte[]? templateBytes)
+        {
+            if (template is not null) return SpdxLicenseTemplateProgram.MeasureRequiredText(template, strict, LicenseId);
             var bytes = templateBytes!.AsSpan(templateOffset, templateLength);
             var rented = ArrayPool<char>.Shared.Rent(StrictUtf8.GetCharCount(bytes));
             try
             {
-                return measuredLength = SpdxLicenseTemplateProgram.MeasureRequiredText(rented.AsSpan(0, StrictUtf8.GetChars(bytes, rented)), strict, LicenseId);
+                return SpdxLicenseTemplateProgram.MeasureRequiredText(rented.AsSpan(0, StrictUtf8.GetChars(bytes, rented)), strict, LicenseId);
             }
             finally
             {

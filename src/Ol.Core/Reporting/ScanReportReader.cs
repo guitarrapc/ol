@@ -952,8 +952,8 @@ public static class ScanReportReader
     /// Restores the provenance a reader of the persisted report needs to say why a license never settled.
     /// </summary>
     /// <remarks>
-    /// Only the two facts that name a place are restored: the reference a publisher declared, and the
-    /// repository license URL GitHub answered with. Everything else in the evidence object describes how
+    /// Only the facts that name a place are restored: the reference a publisher declared, the repository
+    /// license URL GitHub answered with, and the path of a document read from a package. Everything else in the evidence object describes how
     /// the scan reached its answer, and a command evaluating a finished report cannot act on it. Skipping
     /// the whole object was what left <c>check</c> unable to reproduce the mechanism its own scan printed.
     /// </remarks>
@@ -965,6 +965,7 @@ public static class ScanReportReader
         var declaredKind = DeclaredLicenseReferenceKind.None;
         var declaredValue = string.Empty;
         var licenseUrl = string.Empty;
+        var documentPath = string.Empty;
         var declared = false;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -982,6 +983,7 @@ public static class ScanReportReader
             }
             else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
+            else if (reader.ValueTextEquals("path"u8)) documentPath = ReadString(ref reader);
             else
             {
                 reader.Read();
@@ -989,16 +991,20 @@ public static class ScanReportReader
             }
         }
 
-        // The source-repository shape is rebuilt with only the field a reference can be taken from, because
+        // Each shape is rebuilt with only the field a reference can be taken from, because
         // the report is being read to be explained rather than to be collected from again.
         var sourceRepository = licenseUrl.Length == 0
             ? null
             : new SourceRepositoryEvidence(string.Empty, string.Empty, null, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, licenseUrl);
+        var packageArtifact = kind != LicenseEvidenceKind.PackageArtifact || documentPath.Length == 0
+            ? null
+            : new PackageArtifactEvidence(string.Empty, documentPath, string.Empty, string.Empty, string.Empty);
 
         return new LicenseEvidence(
             kind,
             SourceRepository: sourceRepository,
-            DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null);
+            DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
+            PackageArtifact: packageArtifact);
     }
 
     private static LicenseEvidenceKind ParseEvidenceKind(string value) => value switch

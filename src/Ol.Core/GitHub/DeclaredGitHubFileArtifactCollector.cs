@@ -349,7 +349,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
             default,
             LicenseStatus.Unknown,
             false,
-            LicenseCandidateWarnings.SourceLicenseNotDetected,
+            LicenseCandidateWarnings.SourceLicenseNotRecognized,
             evidence);
     }
 

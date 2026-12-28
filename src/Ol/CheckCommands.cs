@@ -157,6 +157,7 @@ internal sealed class CheckCommands
             }
         }
 
+        var unidentifiedDocuments = UnidentifiedLicenseDocuments.Select(components, policy);
         try
         {
             using var writer = new PooledStreamBufferWriter(Console.OpenStandardOutput());
@@ -173,7 +174,8 @@ internal sealed class CheckCommands
                     excludePackages is null ? -1 : excludedCount,
                     ambiguityAllowedCount,
                     allowLicenses,
-                    resolvedLicenseIds);
+                    resolvedLicenseIds,
+                    unidentifiedDocuments);
             }
             else
             {
@@ -190,7 +192,8 @@ internal sealed class CheckCommands
                     persisted.ExcludedInputPaths,
                     persisted.View,
                     persisted.DeclaresNoComponents,
-                    verbose);
+                    verbose,
+                    unidentifiedDocuments);
             }
         }
         catch (IOException exception)
@@ -416,7 +419,8 @@ internal static class CheckRenderer
         string[]? excludedInputPaths = null,
         ScanReportViewScope view = default,
         bool declaresNoComponents = false,
-        bool verbose = false)
+        bool verbose = false,
+        ReadOnlySpan<int> unidentifiedDocuments = default)
     {
         WriteDependencyFilter(writer, view);
         WriteExcludedInputPaths(writer, excludedInputPaths);
@@ -424,6 +428,7 @@ internal static class CheckRenderer
         WriteOptionalCount(writer, "Acknowledged by baseline: "u8, acknowledgedCount, includeZero: true);
         WriteOptionalCount(writer, "Allowed by development policy: "u8, developmentAllowedCount, includeZero: true);
         WriteOptionalCount(writer, "Allowed on every reading of ambiguous evidence: "u8, ambiguityAllowedCount, includeZero: false);
+        WriteUnidentifiedDocumentCount(writer, unidentifiedDocuments.Length, verbose);
 
         // A report whose input contributed no inventory proves nothing about licenses, and every count being zero
         // is exactly what a fully allowed project looks like. Stated before the allow-list result, because the
@@ -441,6 +446,7 @@ internal static class CheckRenderer
             WriteInt32(writer, policyComponentCount);
             WriteUtf8(writer, policyComponentCount == 1 ? " component satisfies the allow-list."u8 : " components satisfy the allow-list."u8);
             WriteNewLine(writer);
+            if (verbose) UnidentifiedLicenseDocuments.WriteText(writer, inventory, components, unidentifiedDocuments);
             return;
         }
 
@@ -570,6 +576,26 @@ internal static class CheckRenderer
         {
             ArrayPool<ViolationRow>.Shared.Return(rows, clearArray: true);
         }
+
+        if (verbose) UnidentifiedLicenseDocuments.WriteText(writer, inventory, components, unidentifiedDocuments);
+    }
+
+    /// <summary>
+    /// States how many resolved components rest on evidence other than the document they ship.
+    /// </summary>
+    /// <remarks>
+    /// A count rather than the rows, because a gate runs on every change and most of these documents are
+    /// ordinary wordings of the declared license. It changes neither the violations nor the exit code.
+    /// </remarks>
+    private static void WriteUnidentifiedDocumentCount(IBufferWriter<byte> writer, int count, bool verbose)
+    {
+        if (count == 0) return;
+
+        WriteUtf8(writer, "Resolved beside an unidentified license document: "u8);
+        WriteInt32(writer, count);
+        WriteUtf8(writer, count == 1 ? " component."u8 : " components."u8);
+        if (!verbose) WriteUtf8(writer, " List with --verbose."u8);
+        WriteNewLine(writer);
     }
 
     private static void WriteTextOrigins(IBufferWriter<byte> writer, DependencyResolutionContext[] contexts, List<int> originContexts)
@@ -610,7 +636,8 @@ internal static class CheckRenderer
         int excludedCount = -1,
         int ambiguityAllowedCount = 0,
         string allowLicenses = "",
-        string resolvedLicenseIds = "")
+        string resolvedLicenseIds = "",
+        ReadOnlySpan<int> unidentifiedDocuments = default)
     {
         var components = report.Components;
         var summary = ScanSummary.Create(components);
@@ -638,6 +665,11 @@ internal static class CheckRenderer
         if (ambiguityAllowedCount > 0)
         {
             WriteMarkdownCountTextRow(writer, "Allowed on every ambiguous reading"u8, ambiguityAllowedCount);
+        }
+
+        if (!unidentifiedDocuments.IsEmpty)
+        {
+            WriteMarkdownCountTextRow(writer, "Resolved beside an unidentified license document"u8, unidentifiedDocuments.Length);
         }
 
         if (report.DeclaresNoComponents)
@@ -720,6 +752,7 @@ internal static class CheckRenderer
         WriteNewLine(writer);
         WriteNewLine(writer);
         WriteMarkdownLicenseCounts(writer, components);
+        UnidentifiedLicenseDocuments.WriteMarkdown(writer, report.Inventory, components, unidentifiedDocuments, collapsed: true);
 
         WriteNewLine(writer);
         WriteMarkdownCoverage(writer, summary, components);

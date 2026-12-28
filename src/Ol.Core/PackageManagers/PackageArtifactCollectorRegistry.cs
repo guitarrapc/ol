@@ -200,7 +200,7 @@ internal static class PackageArtifactDocumentCollector
                     default,
                     LicenseStatus.Unknown,
                     false,
-                    LicenseCandidateWarnings.SourceLicenseNotDetected,
+                    LicenseCandidateWarnings.SourceLicenseNotRecognized,
                     evidence);
             }
 

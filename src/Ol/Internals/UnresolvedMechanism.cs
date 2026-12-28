@@ -164,7 +164,7 @@ internal static class UnresolvedMechanism
     /// file GitHub could not identify, and a repository URL Ol cannot collect from. It is tied to the
     /// selected reason rather than to any candidate, because a homepage printed beside an unread license
     /// file would read as the place that file can be found. Ol never constructs a URL evidence did not
-    /// supply, so a package whose license text is inside its own artifact shows no reference.
+    /// supply, so a document read from the package itself is named by its path inside that package.
     /// </remarks>
     internal static string GetReference(in ScanComponent component, UnresolvedMechanismKind reason)
     {
@@ -201,6 +201,13 @@ internal static class UnresolvedMechanism
             {
                 return candidate.Raw.ToString();
             }
+        }
+
+        // A repository URL can be opened as it stands, so it is preferred; a document inside the package
+        // is named only when no source gave one.
+        for (var i = 0; recognized && i < component.CandidateCount; i++)
+        {
+            if (UnidentifiedLicenseDocuments.GetPath(component.GetCandidate(i)) is { } path) return path;
         }
 
         return string.Empty;

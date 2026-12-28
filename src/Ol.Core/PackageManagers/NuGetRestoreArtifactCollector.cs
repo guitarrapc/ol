@@ -171,7 +171,7 @@ public static class NuGetRestoreArtifactCollector
                                 default,
                                 LicenseStatus.Unknown,
                                 false,
-                                LicenseCandidateWarnings.SourceLicenseNotDetected,
+                                LicenseCandidateWarnings.SourceLicenseNotRecognized,
                                 evidence);
                         }
 

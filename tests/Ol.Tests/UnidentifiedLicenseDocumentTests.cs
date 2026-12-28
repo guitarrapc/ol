@@ -1,0 +1,262 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Ol.Core;
+using Ol.Core.Licensing;
+
+namespace Ol.Tests;
+
+/// <summary>
+/// Covers the statement that Ol read a package's license document and could not identify a license in it.
+/// </summary>
+/// <remarks>
+/// A package that declares MIT and ships the text of another license resolves to MIT when Ol cannot
+/// identify that text, and the row reads exactly like one whose document agreed. The scan keeps the
+/// status, because an unidentified document contradicts nothing, but has to say the document exists.
+/// </remarks>
+public sealed class UnidentifiedLicenseDocumentTests
+{
+    private const string Heading = "Unidentified license documents";
+    private const string CountPrefix = "Resolved beside an unidentified license document: ";
+    private const string UnidentifiedText = "Custom terms. Commercial use needs written permission from the author.";
+
+    private static readonly SemaphoreSlim CliGate = new(1, 1);
+
+    [Test]
+    public async Task Scan_ResolvedWithUnidentifiedDocument_ListsTheDocument()
+    {
+        using var project = Project.Create();
+
+        var text = await ScanAsync(project, "text");
+        var markdown = await ScanAsync(project, "markdown");
+
+        await Assert.That(text.ExitCode).IsEqualTo(0).Because(text.Stderr);
+        var section = Section(text.Stdout);
+        await Assert.That(Row(section, "NAME")).IsEqualTo("NAME|VERSION|LICENSE|DOCUMENT|PATH");
+        await Assert.That(Row(section, "hidden")).IsEqualTo("hidden|1.0.0|MIT|COPYING, LICENSE|pkg:npm/parent@1.0.0 > pkg:npm/hidden@1.0.0");
+        await Assert.That(Section(markdown.Stdout)).Contains("| hidden | 1.0.0 | MIT | COPYING, LICENSE | pkg:npm/parent@1.0.0 &gt; pkg:npm/hidden@1.0.0 |");
+        // The document contradicts nothing Ol can state, so the resolved status stands.
+        await Assert.That(Row(text.Stdout, "hidden")).Contains("|matched|");
+    }
+
+    [Test]
+    [Arguments("parent")]
+    [Arguments("agrees")]
+    [Arguments("unresolved")]
+    public async Task Scan_WithoutAResolvedUnidentifiedDocument_IsNotListed(string name)
+    {
+        using var project = Project.Create();
+
+        var result = await ScanAsync(project, "text");
+
+        await Assert.That(TryRow(Section(result.Stdout), name)).IsNull();
+    }
+
+    /// <summary>
+    /// An unresolved component is already explained by its mechanism, which has to name the document that
+    /// was read. A repository URL is preferred because it can be opened as it stands.
+    /// </summary>
+    [Test]
+    [Arguments("", "LICENSE")]
+    [Arguments("https://github.com/example/project/blob/main/LICENSE", "https://github.com/example/project/blob/main/LICENSE")]
+    public async Task WriteText_UnresolvedWithUnidentifiedDocument_NamesTheDocument(string repositoryLicenseUrl, string expected)
+    {
+        var component = LicenseReconciler.AddCandidate(
+            new ScanComponent(Utf8Slice.FromString("unresolved"), Utf8Slice.FromString("1.0.0"), default, "npm", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:npm/unresolved@1.0.0"), default, default, [], LicenseCandidateWarnings.None),
+            Unidentified(LicenseCandidateSource.PackageArtifact, new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:npm/unresolved@1.0.0", "LICENSE", "text"u8, "test"))));
+        if (repositoryLicenseUrl.Length != 0)
+        {
+            component = LicenseReconciler.AddCandidate(component, Unidentified(LicenseCandidateSource.GitHubLicenseApi, new LicenseEvidence(
+                LicenseEvidenceKind.SourceRepository,
+                SourceRepository: new SourceRepositoryEvidence("github.com/example/project", "main", 200, "key", "LICENSE", "sha", "other", "Other", repositoryLicenseUrl))));
+        }
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.NpmPackageLock, "test", string.Empty, default), [], [component], [], []);
+        ReportRenderer.WriteText(buffer, inventory, new[] { component }, verbose: false);
+        var output = Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "unresolved"))
+            .IsEqualTo($"unresolved|1.0.0|license_not_recognized|{expected}|-");
+        await Assert.That(output).DoesNotContain(Heading);
+
+        static LicenseCandidate Unidentified(LicenseCandidateSource source, LicenseEvidence evidence)
+            => new(source, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized, evidence);
+    }
+
+    [Test]
+    public async Task Scan_WithEveryDocumentIdentified_OmitsTheSection()
+    {
+        using var project = Project.Create(includeUnidentified: false);
+
+        await Assert.That((await ScanAsync(project, "text")).Stdout).DoesNotContain(Heading);
+        await Assert.That((await ScanAsync(project, "markdown")).Stdout).DoesNotContain(Heading);
+    }
+
+    [Test]
+    public async Task Check_ResolvedWithUnidentifiedDocument_PassesAndCountsIt()
+    {
+        using var project = Project.Create(includeUnresolved: false);
+
+        var result = await CheckAsync(project);
+        var verbose = await CheckAsync(project, "--verbose");
+        var markdown = await CheckAsync(project, "--format", "markdown");
+
+        await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Stdout + result.Stderr);
+        await Assert.That(result.Stdout).Contains(CountPrefix + "1 component. List with --verbose.");
+        await Assert.That(result.Stdout).DoesNotContain(Heading);
+        await Assert.That(verbose.ExitCode).IsEqualTo(0);
+        await Assert.That(Row(Section(verbose.Stdout), "hidden")).IsEqualTo("hidden|1.0.0|MIT|COPYING, LICENSE|pkg:npm/parent@1.0.0 > pkg:npm/hidden@1.0.0");
+        await Assert.That(markdown.ExitCode).IsEqualTo(0);
+        await Assert.That(markdown.Stdout).Contains("| Resolved beside an unidentified license document | 1 |");
+        await Assert.That(Section(markdown.Stdout)).Contains("| hidden | 1.0.0 | MIT | COPYING, LICENSE |");
+    }
+
+    [Test]
+    public async Task Check_WithViolations_KeepsExitCodeAndStillListsTheDocument()
+    {
+        using var project = Project.Create();
+
+        var result = await CheckAsync(project, "--verbose");
+
+        await Assert.That(result.ExitCode).IsEqualTo(2).Because(result.Stderr);
+        await Assert.That(result.Stdout).Contains(CountPrefix + "1 component.");
+        await Assert.That(TryRow(Section(result.Stdout), "hidden")).IsNotNull();
+    }
+
+    [Test]
+    public async Task Check_WithTheComponentExcluded_DoesNotCountIt()
+    {
+        using var project = Project.Create(includeUnresolved: false);
+
+        var result = await CheckAsync(project, "--exclude-packages", "pkg:npm/hidden", "--verbose");
+        var markdown = await CheckAsync(project, "--exclude-packages", "pkg:npm/hidden", "--format", "markdown");
+
+        await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Stderr);
+        await Assert.That(result.Stdout).DoesNotContain(CountPrefix);
+        await Assert.That(result.Stdout).DoesNotContain(Heading);
+        await Assert.That(markdown.Stdout).DoesNotContain("unidentified license document");
+        await Assert.That(markdown.Stdout).DoesNotContain(Heading);
+    }
+
+    private static string Section(string output)
+    {
+        var start = output.IndexOf(Heading, StringComparison.Ordinal);
+        if (start < 0) throw new InvalidOperationException($"No '{Heading}' section was found in:{Environment.NewLine}{output}");
+        return output[start..];
+    }
+
+    private static string Row(string output, string name)
+        => TryRow(output, name) ?? throw new InvalidOperationException($"No row named '{name}' was found in:{Environment.NewLine}{output}");
+
+    private static string? TryRow(string output, string name)
+    {
+        foreach (var line in output.Split('\n'))
+        {
+            var cells = line.Split("  ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (cells.Length > 1 && cells[0] == name) return string.Join('|', cells);
+        }
+
+        return null;
+    }
+
+    /// <summary>Reads the installed packages while asking no registry or repository about them.</summary>
+    private static Task<(int ExitCode, string Stdout, string Stderr)> ScanAsync(Project project, string format)
+        => RunOlAsync(FindRepositoryRoot(), "scan", "--input", Path.Combine(project.Directory, "package-lock.json"),
+            "--skip-evidence-packages", "pkg:npm/", "--cache-dir", Path.Combine(project.Directory, "cache"), "--format", format, "--quiet");
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> CheckAsync(Project project, params string[] arguments)
+    {
+        var scan = await ScanAsync(project, "json");
+        if (scan.ExitCode != 0) return scan;
+        var report = Path.Combine(project.Directory, "report.json");
+        await File.WriteAllTextAsync(report, scan.Stdout);
+        return await RunOlAsync(FindRepositoryRoot(), ["check", "--report", report, "--allow-licenses", "MIT", .. arguments]);
+    }
+
+    /// <summary>An installed npm project holding one package for each combination of status and document.</summary>
+    private sealed class Project : IDisposable
+    {
+        public required string Directory { get; init; }
+
+        public static Project Create(bool includeUnidentified = true, bool includeUnresolved = true)
+        {
+            var directory = Path.Combine(Path.GetTempPath(), $"ol-unidentified-{Guid.NewGuid():N}");
+            var mit = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "LICENSE.md"));
+            var packages = new JsonObject { [""] = new JsonObject { ["name"] = "app", ["version"] = "1.0.0", ["dependencies"] = new JsonObject { ["parent"] = "1.0.0", ["agrees"] = "1.0.0" } } };
+
+            // Resolved, and no document to read.
+            Add(directory, packages, "parent", "MIT", includeUnidentified ? "hidden" : null);
+            // Resolved, and the document was identified as the same license.
+            Add(directory, packages, "agrees", "MIT", null, ("LICENSE", mit));
+            if (includeUnidentified)
+            {
+                Add(directory, packages, "hidden", "MIT", null, ("LICENSE", UnidentifiedText), ("COPYING", UnidentifiedText));
+                if (includeUnresolved)
+                {
+                    packages[""]!["dependencies"]!["unresolved"] = "1.0.0";
+                    Add(directory, packages, "unresolved", null, null, ("LICENSE", UnidentifiedText));
+                }
+            }
+
+            var document = new JsonObject { ["name"] = "app", ["version"] = "1.0.0", ["lockfileVersion"] = 3, ["packages"] = packages };
+            File.WriteAllText(Path.Combine(directory, "package-lock.json"), document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            return new Project { Directory = directory };
+        }
+
+        public void Dispose() => System.IO.Directory.Delete(Directory, recursive: true);
+
+        private static void Add(string directory, JsonObject packages, string name, string? license, string? dependency, params (string Name, string Text)[] documents)
+        {
+            var package = new JsonObject { ["version"] = "1.0.0", ["resolved"] = $"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz" };
+            if (license is not null) package["license"] = license;
+            if (dependency is not null) package["dependencies"] = new JsonObject { [dependency] = "1.0.0" };
+            packages["node_modules/" + name] = package;
+            var installed = System.IO.Directory.CreateDirectory(Path.Combine(directory, "node_modules", name)).FullName;
+            foreach (var document in documents) File.WriteAllText(Path.Combine(installed, document.Name), document.Text);
+        }
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunOlAsync(string root, params string[] args)
+    {
+        await CliGate.WaitAsync();
+        try
+        {
+            var startInfo = new ProcessStartInfo("dotnet")
+            {
+                WorkingDirectory = root,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            startInfo.ArgumentList.Add(CliTestAssembly.ResolveOlDllPath(AppContext.BaseDirectory));
+            for (var i = 0; i < args.Length; i++) startInfo.ArgumentList.Add(args[i]);
+            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start ol CLI.");
+            var stdout = await process.StandardOutput.ReadToEndAsync();
+            var stderr = await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            return (process.ExitCode, stdout, stderr);
+        }
+        finally
+        {
+            CliGate.Release();
+        }
+    }
+
+    private static string FindRepositoryRoot(
+        [System.Runtime.CompilerServices.CallerFilePath] string sourceFilePath = "")
+    {
+        foreach (var startDirectory in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(sourceFilePath)! })
+        {
+            var directory = new DirectoryInfo(startDirectory);
+            while (directory is not null)
+            {
+                if (File.Exists(Path.Combine(directory.FullName, "Ol.slnx"))) return directory.FullName;
+                directory = directory.Parent;
+            }
+        }
+
+        throw new InvalidOperationException("Repository root was not found.");
+    }
+}

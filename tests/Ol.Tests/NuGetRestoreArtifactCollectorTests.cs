@@ -84,7 +84,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
 
             var candidate = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1);
             await Assert.That(candidate.Status).IsEqualTo(LicenseStatus.Unknown);
-            await Assert.That(candidate.Warnings).IsEqualTo(LicenseCandidateWarnings.SourceLicenseNotDetected);
+            await Assert.That(candidate.Warnings).IsEqualTo(LicenseCandidateWarnings.SourceLicenseNotRecognized);
             await Assert.That(candidate.Evidence.PackageArtifact!.ContentSha256).Length().IsEqualTo(64);
             await Assert.That(result.Summary.MatchedCount).IsEqualTo(0);
         }

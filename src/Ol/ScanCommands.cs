@@ -42,6 +42,7 @@ internal sealed class ScanCommands
     /// <param name="skipEvidencePackages">Comma-separated package URL prefixes whose external evidence is never collected. A prefix may stop at the ecosystem, as in pkg:github/.</param>
     /// <param name="concurrency">Maximum concurrent package metadata and source repository lookups.</param>
     /// <param name="retry">Retry count for package registry and GitHub License API requests.</param>
+    /// <param name="strict">Match license texts only as the SPDX matching guidelines describe, without the further harmless differences Ol accepts.</param>
     [Command("scan")]
     public int Scan(
         [InputPathsParser] string[] input,
@@ -60,7 +61,8 @@ internal sealed class ScanCommands
         bool noExternalEvidence = false,
         string? skipEvidencePackages = null,
         int concurrency = 0,
-        int retry = 1)
+        int retry = 1,
+        bool strict = false)
     {
         try
         {
@@ -73,7 +75,7 @@ internal sealed class ScanCommands
         }
 
         var uncollectedPrefixes = skipEvidencePackages?.Split(',', StringSplitOptions.None);
-        if (!ScanExecution.TryPrepare(input, inputFormat, excludeInputPath, spdxData, cacheDir, noExternalEvidence, uncollectedPrefixes, concurrency, retry, out var preparation, out var preparationError))
+        if (!ScanExecution.TryPrepare(input, inputFormat, excludeInputPath, spdxData, cacheDir, noExternalEvidence, uncollectedPrefixes, concurrency, retry, strict, out var preparation, out var preparationError))
         {
             Console.Error.WriteLine(preparationError);
             return 1;
@@ -392,7 +394,7 @@ internal sealed class ScanCommands
 
     private static void WriteInputSummary(in ScanInputDescriptor input, in SpdxData spdx, TextWriter writer)
     {
-        writer.WriteLine($"  Input: {input.SourceReference}; {input.Format.DisplayName}; SPDX {spdx.LicenseListVersion} ({spdx.Source})");
+        writer.WriteLine($"  Input: {input.SourceReference}; {input.Format.DisplayName}; SPDX {spdx.LicenseListVersion} ({spdx.Source}){(spdx.StrictTextMatching ? "; strict license text matching" : string.Empty)}");
     }
 
     private static void WriteInputDiscoverySummary(

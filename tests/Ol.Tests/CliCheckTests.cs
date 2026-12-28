@@ -537,6 +537,29 @@ public sealed class CliCheckTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
+    public async Task Scan_StrictOption_IsRecordedInTheReportAndTheSummary(bool strict)
+    {
+        var root = FindRepositoryRoot();
+        var inputPath = await WriteCycloneDxAsync("MIT");
+        try
+        {
+            string[] arguments = ["scan", "--input", inputPath, "--no-external-evidence", "--format", "Json"];
+            var result = await RunOlAsync(root, strict ? [.. arguments, "--strict"] : arguments);
+
+            await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Stderr);
+            var spdx = JsonNode.Parse(result.Stdout)!["metadata"]!["spdx"]!;
+            await Assert.That(spdx["strictTextMatching"]!.GetValue<bool>()).IsEqualTo(strict);
+            await Assert.That(result.Stderr.Contains("; strict license text matching", StringComparison.Ordinal)).IsEqualTo(strict);
+        }
+        finally
+        {
+            File.Delete(inputPath);
+        }
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
     public async Task Check_WithMarkdownFormat_PreservesExcludedInputScope(bool recordsDetectedPaths)
     {
         var root = FindRepositoryRoot();

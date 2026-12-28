@@ -108,10 +108,13 @@ Every JSON scan report includes active SPDX data metadata:
     "licenseListVersion": "3.27.0",
     "dataRef": "ol/spdx/3.27.0",
     "licensesSha256": "...",
-    "exceptionsSha256": "..."
+    "exceptionsSha256": "...",
+    "strictTextMatching": false
   }
 }
 ```
+
+`strictTextMatching` states whether the scan ran with [strict matching](#contract-spdx-license-text-strict), so a persisted report says by which rule its license texts were read.
 
 `dataRef` is a logical reference, not an absolute path. Examples:
 
@@ -256,7 +259,7 @@ A character class is normalized when the template is compiled into sorted, non-o
 
 <a id="contract-spdx-license-text-quotation"></a>
 
-Every variation of quotation marks in literal template text is equivalent, as the SPDX matching guidelines require: straight, curly, angle, backtick, and doubled marks such as ``` ``AS IS'' ``` compare equal, and an apostrophe is one of them. Many npm packages ship MIT with `'Software'` and `'AS IS'`, which states the same terms. A missing mark, or any other character in its place, is still a difference. Inside a variable's `match` expression, a quotation mark written alone or covered by a class likewise stands for any one quotation mark. A hyphen, a non-breaking hyphen, a figure, en or em dash, a horizontal bar and a minus sign are equivalent to each other in the same way, one character for one character, so two hyphens do not equal one em dash. Where SPDX distinguishes a deprecated identifier from its successor by quotation style alone, both templates match, and the [rule for several matching templates](#contract-spdx-license-text-single-answer) decides: the standard texts of `BSD-2-Clause-FreeBSD`, `BSD-2-Clause-NetBSD`, and `bzip2-1.0.5` resolve those identifiers, because their templates require more of the text.
+Every variation of quotation marks in literal template text is equivalent, as the SPDX matching guidelines require: straight, curly, angle, backtick, and doubled marks such as ``` ``AS IS'' ``` compare equal, and an apostrophe is one of them. Many npm packages ship MIT with `'Software'` and `'AS IS'`, which states the same terms. A missing mark, or any character in its place other than the [emphasis](#contract-spdx-license-text-tolerated) below, is still a difference. Inside a variable's `match` expression, a quotation mark written alone or covered by a class likewise stands for any one quotation mark. A hyphen, a non-breaking hyphen, a figure, en or em dash, a horizontal bar and a minus sign are equivalent to each other in the same way, one character for one character, so two hyphens do not equal one em dash. Where SPDX distinguishes a deprecated identifier from its successor by quotation style alone, both templates match, and the [rule for several matching templates](#contract-spdx-license-text-single-answer) decides: the standard texts of `BSD-2-Clause-FreeBSD`, `BSD-2-Clause-NetBSD`, and `bzip2-1.0.5` resolve those identifiers, because their templates require more of the text.
 
 <a id="contract-spdx-license-text-presentation"></a>
 
@@ -266,7 +269,7 @@ Marks that present a license text without being part of it are not compared. The
 - **Comment indicators.** `//`, `#`, `;`, `--` or `*` that begins every line with text, and a `/* ... */` around lines that each begin with `*`. The guidelines require this too. It applies to the document only, and a document in which any line lacks the indicator is compared as written.
 - **Markdown headings and bold.** `#` or `##` at the start of a word, and `**`. The guidelines do not mention them, so this is a decision of Ol. It is taken because the `FSL` and `PolyForm` templates require their heading marks literally, which made a document with a different heading level fail its own template. SPDX's own `tools-java` also skips these marks when they stand alone as a token.
 
-A single `*`, a list bullet, a `#` inside a word as in a URL fragment, and every other punctuation character are compared as before. A variable's `match` expression sees whitespace where a mark stood, so an expression that demands a mark never matches; no bundled template has one.
+A single `*` that does not stand [where the template has a quotation mark](#contract-spdx-license-text-tolerated), a list bullet, a `#` inside a word as in a URL fragment, and every other punctuation character are compared as before. A variable's `match` expression sees whitespace where a mark stood, so an expression that demands a mark never matches; no bundled template has one.
 
 <a id="contract-spdx-license-text-equivalents"></a>
 
@@ -279,6 +282,23 @@ Spellings that the SPDX matching guidelines make equivalent compare equal in lit
 A spelling is equivalent only as a whole word, so `licenses` is not `licences` and `ftp://` is not `http://`; the list has no plural forms, and none are derived. The guidelines also make the word `Copyright` equivalent to the two symbols. That is not implemented, because a template that requires `Copyright (c)` would then accept `(c) (c)`. The document is not rewritten, so a variable's `match` expression still sees the spelling the document used.
 
 Lesson learned: before this, a bundled text with `http://` changed to `https://`, `(c)` to `©`, or one listed word to its other spelling failed its own template, and for six of them a shorter template then resolved the document alone (`OpenSSL` as `SSLeay-standalone`, `OLDAP-2.0` as `Plexus`, `FSL-1.1-MIT` as `MIT`, `Sleepycat` as `BSD-3-Clause`, and `Caldera` as `Caldera-no-preamble` twice). A test now respells every bundled text and requires the answer of the text as published.
+
+<a id="contract-spdx-license-text-tolerated"></a>
+
+Four further differences are accepted, because each leaves every word of the license in place and changes nothing the license says. Each is tied to one place in the template, so none removes a character from the document wherever it appears:
+
+- **The final period.** The period that ends the template may be missing. Nothing follows it, so it separates nothing. `@types/*` packages on npm ship `MIT` this way. The guidelines compare punctuation, so this is a decision of Ol. A period anywhere else is required, and a period with text after it is not the final one.
+- **Emphasis in place of quotation marks.** `*` is accepted where the template has a quotation mark, as in `*AS IS*`. This is a decision of Ol. `_` is not accepted, a missing mark is still a difference, and so is a `*` in place of an apostrophe inside a word.
+- **`NONINFRINGEMENT`.** `noninfringement`, `non-infringement` and `non infringement` are equivalent. The guidelines' equivalent-words list has no such entry and says that it is not exhaustive, so this is a decision of Ol. It is a whole word like every other spelling, so `INFRINGEMENT` is still a difference.
+- **The copyright notice of `WTFPL`.** The guidelines ignore copyright notices, and a template marks one with a variable. The `WTFPL` template states its notice as required text instead, so a document with another author failed it. That one line accepts any one line of at most 200 further characters that begins with `Copyright`. No other template is changed: `Copyleft`, or a notice of several lines, is still a difference.
+
+A difference is accepted only when it meets five conditions: the words stay the same, its place can be named in the template, the reading stays the same, no bundled text comes to resolve another identifier, and no real file gets a wrong answer. A test applies each difference to all bundled texts and requires the original answer or none. On 4,559 distinct license files from npm, PyPI, crates.io, NuGet and Go, no identifier was lost or changed, and 30 files gained one. Text after the license, inserted clauses, changed words, punctuation inside the text, and a quoted `>` prefix were examined and are still differences: real files put separate terms after the license, and ignoring `>` resolved a file that quotes `MIT` beside other terms to `MIT`.
+
+<a id="contract-spdx-license-text-strict"></a>
+
+`ol scan --strict` accepts only what the SPDX matching guidelines describe. It turns off every decision of Ol above: the final period, the emphasis, the `noninfringement` spellings, and Markdown headings and bold. It keeps the `WTFPL` notice, separators, comment indicators, equivalent words, the URL scheme and the copyright symbol, because the guidelines state those. The mode changes how a text is read and never which evidence is collected, and caches hold documents rather than answers, so both modes share one cache.
+
+Strict matching is not simply a subset. Accepting a difference also lets the license whose text it is compete with a shorter neighbor, so refusing it can leave the neighbor alone. Of all bundled texts, two do so under strict matching: `BSD-2-Clause-FreeBSD` without its final period resolves `BSD-2-Clause-Views`, and `BSD-4-Clause-UC` with a bold first line resolves `BSD-4-Clause`. A test fixes these two as the only ones.
 
 <a id="contract-spdx-license-text-single-answer"></a>
 

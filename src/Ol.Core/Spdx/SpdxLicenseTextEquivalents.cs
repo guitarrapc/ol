@@ -2,9 +2,9 @@
 
 namespace Ol.Core.Spdx;
 
-/// <summary>Holds the spellings the SPDX matching guidelines declare equivalent and interchangeable.</summary>
+/// <summary>Holds the spellings that are equivalent and interchangeable.</summary>
 /// <remarks>
-/// The words are the SPDX equivalent words list. The guidelines also make <c>http://</c> equal to
+/// All groups but the last are the ones the SPDX matching guidelines declare. The words are the SPDX equivalent words list. The guidelines also make <c>http://</c> equal to
 /// <c>https://</c>, and the copyright sign equal to <c>(c)</c>. A space in a form stands for any whitespace.
 /// A template compiles each occurrence into the alternatives of its group, so documents are compared as
 /// written and a variable's <c>match</c> expression sees the text it was written for.
@@ -24,7 +24,12 @@ internal static class SpdxLicenseTextEquivalents
         ["percent", "per cent"], ["practice", "practise"], ["program", "programme"], ["realize", "realise"], ["recognize", "recognise"],
         ["signaling", "signalling"], ["sublicense", "sub-license", "sub license"], ["utilization", "utilisation"], ["while", "whilst"],
         ["wilfull", "wilful"], ["http://", "https://"], ["(c)", "\u00a9"],
+        // The list has no such entry and says that it is not exhaustive, so this group is this project's decision.
+        ["noninfringement", "non-infringement", "non infringement"],
     ];
+
+    /// <summary>The number of leading groups that the SPDX matching guidelines declare, which are the ones strict matching applies.</summary>
+    private static readonly int GuidelineGroupCount = Groups.Length - 1;
 
     // Indexed by the first character of a form, so a template character that begins none costs one lookup.
     private static readonly FrozenDictionary<char, int[]> GroupsByFirstCharacter = CreateIndex();
@@ -50,15 +55,17 @@ internal static class SpdxLicenseTextEquivalents
     /// <summary>Finds the form that literal template text spells at a position.</summary>
     /// <param name="literal">The literal text.</param>
     /// <param name="position">The position a form has to begin at.</param>
+    /// <param name="strict">Whether only the groups of the SPDX matching guidelines count.</param>
     /// <param name="group">The group of the form.</param>
     /// <param name="length">The length of the text that spells the form.</param>
-    public static bool TryFindAt(ReadOnlySpan<char> literal, int position, out int group, out int length)
+    public static bool TryFindAt(ReadOnlySpan<char> literal, int position, bool strict, out int group, out int length)
     {
         group = 0;
         length = 0;
         if (!GroupsByFirstCharacter.TryGetValue(SpdxLicenseTemplateProgram.Fold(literal[position]), out var candidates)) return false;
         foreach (var candidate in candidates)
         {
+            if (strict && candidate >= GuidelineGroupCount) continue;
             foreach (var form in Groups[candidate])
             {
                 // Forms of one group that begin alike differ later, so the longest one that fits is the one written.

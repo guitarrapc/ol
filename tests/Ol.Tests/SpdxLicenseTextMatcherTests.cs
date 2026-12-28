@@ -266,10 +266,10 @@ public sealed class SpdxLicenseTextMatcherTests
     private static byte[] BacktrackingText(string word, string ending)
         => Encoding.UTF8.GetBytes("shared " + string.Concat(Enumerable.Repeat(word + " mark ", 400)) + ending);
 
-    private static SpdxLicenseTextMatcher CreateBundledMatcher()
+    private static SpdxLicenseTextMatcher CreateBundledMatcher(bool strict = false)
     {
         using var stream = typeof(SpdxLicenseTextCorpus).Assembly.GetManifestResourceStream(SpdxLicenseTextCorpus.EmbeddedResourceName)!;
-        return SpdxLicenseTextCorpus.LoadMatcher(stream, new SpdxLicenseIndex(["MIT"], []));
+        return SpdxLicenseTextCorpus.LoadMatcher(stream, new SpdxLicenseIndex(["MIT"], []), strict: strict);
     }
 
     [Test]
@@ -336,7 +336,7 @@ public sealed class SpdxLicenseTextMatcherTests
     [Arguments("without restriction", "without commercial restriction")]
     [Arguments("'AS IS'", "'AS WAS'")]
     [Arguments("'AS IS'", "AS IS")]
-    [Arguments("'AS IS'", "*AS IS*")]
+    [Arguments("'AS IS'", "_AS IS_")]
     [Arguments("DEALINGS IN THE SOFTWARE.", "DEALINGS IN THE SOFTWARE. The Software shall be used for Good, not Evil.")]
     public async Task Match_QuotationVariantWithChangedTerms_ResolvesNothing(string original, string changed)
     {
@@ -1162,6 +1162,162 @@ public sealed class SpdxLicenseTextMatcherTests
     {
         await Assert.That(() => new SpdxLicenseTextMatcher("test", [new("Example", $"begin {rule} finish")])).Throws<ArgumentException>();
     }
+
+    [Test]
+    [Arguments("granted to you", true)]
+    [Arguments("granted to you \n", true)]
+    [Arguments("granted to you. Commercial use is prohibited", false)]
+    [Arguments("granted to you Commercial use is prohibited", false)]
+    [Arguments("granted to you\n\nCommercial use is prohibited.", false)]
+    [Arguments("granted to you,", false)]
+    [Arguments("granted to", false)]
+    [Arguments("granted to you..", false)]
+    public async Task Match_FinalPeriod_MayBeMissingOnlyWhereTheDocumentEnds(string ending, bool expected)
+    {
+        await AssertToleratedAsync("Terms. All rights are granted to you.", "Terms. All rights are " + ending, expected);
+        // A period inside the text separates sentences, so it is required wherever it stands.
+        await AssertToleratedAsync("Terms. All rights are granted to you.", "Terms All rights are " + ending, false);
+    }
+
+    [Test]
+    [Arguments("provided *AS IS* to you", true)]
+    [Arguments("provided *as\nis* to you", true)]
+    [Arguments("provided AS IS to you", false)]
+    [Arguments("provided *AS IS, except for commercial use* to you", false)]
+    [Arguments("provided *AS* IS to you", false)]
+    [Arguments("*provided* \"AS IS\" to you", false)]
+    public async Task Match_Emphasis_StandsOnlyForAQuotationMarkOfTheTemplate(string text, bool expected)
+        => await AssertToleratedAsync("provided \"AS IS\" to you", text, expected);
+
+    [Test]
+    public async Task Match_EmphasisInPlaceOfAnApostrophe_ResolvesNothing()
+        => await AssertToleratedAsync("the licensor's terms", "the licensor*s terms", false);
+
+    [Test]
+    [Arguments("NON-INFRINGEMENT", true)]
+    [Arguments("NON INFRINGEMENT", true)]
+    [Arguments("INFRINGEMENT", false)]
+    [Arguments("NON-INFRINGEMENTS", false)]
+    public async Task Match_NoninfringementSpelling_IsTheSameWord(string spelling, bool expected)
+    {
+        await AssertToleratedAsync("fitness and noninfringement are disclaimed", $"fitness and {spelling} are disclaimed", expected);
+        if (expected) await AssertToleratedAsync($"fitness and {spelling} are disclaimed", "fitness and noninfringement are disclaimed", expected);
+    }
+
+    /// <summary>Asserts whether a document matches a template by default, and that it never does under strict matching.</summary>
+    private static async Task AssertToleratedAsync(string template, string text, bool expected)
+    {
+        SpdxLicenseTextTemplate[] templates = [new("Example", template)];
+        var tolerant = new SpdxLicenseTextMatcher("test", templates);
+        var strict = new SpdxLicenseTextMatcher("test", templates, strict: true);
+
+        await Assert.That(tolerant.TryMatch(Encoding.UTF8.GetBytes(template), out _)).IsTrue();
+        await Assert.That(strict.TryMatch(Encoding.UTF8.GetBytes(template), out _)).IsTrue();
+        await Assert.That(tolerant.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsEqualTo(expected);
+        await Assert.That(strict.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("Copyright (C) 2014 Example Author <author@example.com>", "Version 2, December 2004", "WTFPL")]
+    [Arguments("Copyright 2014 Example Author", "Version 2, December 2004", "WTFPL")]
+    [Arguments("Copyleft 2014 Example Author", "Version 2, December 2004", "")]
+    [Arguments("Copyright 2014 Example Author\n\nCommercial use is prohibited.", "Version 2, December 2004", "")]
+    [Arguments("Copyright 2014 Example Author", "Version 1, June 2022", "")]
+    public async Task Match_WtfplCopyrightNotice_IsIgnoredAsTheGuidelinesRequire(string notice, string version, string expected)
+    {
+        var text = $"""
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+            {version}
+
+            {notice}
+
+            Everyone is permitted to copy and distribute verbatim or modified
+            copies of this license document, and changing it is allowed as long
+            as the name is changed.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+            TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+            0. You just DO WHAT THE FUCK YOU WANT TO.
+            """;
+
+        foreach (var strict in (bool[])[false, true])
+        {
+            CreateBundledMatcher(strict).TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId);
+            await Assert.That(licenseId).IsEqualTo(expected);
+        }
+    }
+
+    [Test]
+    [Arguments("## Terms\n\ngranted to you", false)]
+    [Arguments("Terms **granted** to you", false)]
+    [Arguments("Terms\n-----\ngranted to you", true)]
+    [Arguments("# Terms\n# granted to you", true)]
+    [Arguments("Terms granted to you", true)]
+    public async Task Match_PresentationMarkUnderStrictMatching_IsIgnoredOnlyWhereTheGuidelinesSaySo(string text, bool expected)
+    {
+        var matcher = new SpdxLicenseTextMatcher("test", [new("Example", "Terms granted to you")], strict: true);
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task Match_EveryBundledTextWithAToleratedDifference_NeverResolvesAnotherLicense()
+    {
+        string[] kinds = ["final period", "emphasis", "noninfringement", "deeper headings", "bold"];
+        var tolerant = CreateBundledMatcher();
+        var strict = CreateBundledMatcher(strict: true);
+        var differences = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        var strictDifferences = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        var tolerated = new int[kinds.Length];
+        // The texts share one pair of matchers and one reading of the unchanged text, which are most of the cost.
+        Parallel.ForEach(ReadBundledTemplates(), template =>
+        {
+            foreach (var keepOptional in (bool[])[true, false])
+            {
+                var text = RenderTemplate(template.Template, keepOptional, static () => false);
+                var expected = Resolve(tolerant, text);
+                var expectedStrict = Resolve(strict, text);
+                if (expected != expectedStrict) strictDifferences.TryAdd($"unchanged: {template.LicenseId} {expected}->{expectedStrict}", true);
+                for (var i = 0; i < kinds.Length; i++)
+                {
+                    var changed = Differ(text, kinds[i]);
+                    if (changed == text) continue;
+                    var actual = Resolve(tolerant, changed);
+                    if (actual.Length != 0) Interlocked.Increment(ref tolerated[i]);
+                    if (actual.Length != 0 && actual != expected) differences.TryAdd($"{kinds[i]}: {template.LicenseId} {expected}->{actual}", true);
+                    var actualStrict = Resolve(strict, changed);
+                    if (actualStrict.Length != 0 && actualStrict != expected) strictDifferences.TryAdd($"{kinds[i]}: {template.LicenseId} {expected}->{actualStrict}", true);
+                }
+            }
+        });
+
+        await Assert.That(string.Join('\n', differences.Keys.Order(StringComparer.Ordinal))).IsEqualTo("");
+        // Tolerating a difference lets the license whose text it is compete. Strict matching drops it, and a
+        // neighboring template that accepts any words at that place is then the only one left to answer.
+        await Assert.That(string.Join('\n', strictDifferences.Keys.Order(StringComparer.Ordinal))).IsEqualTo("""
+            bold: BSD-4-Clause-UC BSD-4-Clause-UC->BSD-4-Clause
+            final period: BSD-2-Clause-FreeBSD BSD-2-Clause-FreeBSD->BSD-2-Clause-Views
+            """.ReplaceLineEndings("\n"));
+        for (var i = 0; i < kinds.Length; i++)
+        {
+            await Assert.That(tolerated[i]).IsGreaterThan(kinds[i] == "deeper headings" ? 5 : 300);
+        }
+
+        static string Resolve(SpdxLicenseTextMatcher matcher, string text)
+        {
+            matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId);
+            return licenseId;
+        }
+    }
+
+    private static string Differ(string text, string difference) => difference switch
+    {
+        "final period" => Regex.Replace(text, @"\s*\.\s*\z", ""),
+        "emphasis" => Regex.Replace(text, "[\"\u201c\u201d]([^\"\u201c\u201d\n]+)[\"\u201c\u201d]", "*$1*"),
+        "noninfringement" => Regex.Replace(text, "non-?infringement", static match => match.Value.Contains('-') ? "noninfringement" : "NON-INFRINGEMENT", RegexOptions.IgnoreCase),
+        _ => Present(text, difference),
+    };
 
     private static List<SpdxLicenseTextTemplate> ReadBundledTemplates()
     {

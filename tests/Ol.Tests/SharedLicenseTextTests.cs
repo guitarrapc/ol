@@ -128,16 +128,17 @@ public sealed class SharedLicenseTextTests
     }
 
     [Test]
-    [Arguments("")]
-    [Arguments("GPL version 3")]
-    [Arguments("GNU General Public License (GPL)")]
-    public async Task Reconcile_SharedTextWithoutAUsableDeclaration_ReportsTheText(string declared)
+    [Arguments("", 0)]
+    // Free text may name another license, so only a reviewed baseline entry admits it.
+    [Arguments("GPL version 3", 1)]
+    [Arguments("GNU General Public License (GPL)", 1)]
+    public async Task Reconcile_SharedTextWithoutAUsableDeclaration_ReportsTheText(string declared, int violations)
     {
         var component = Reconcile(Declared(declared), Text(Gpl3));
 
         await Assert.That(component.Status).IsEqualTo(LicenseStatus.Ambiguous);
         await Assert.That(component.License.ToString()).IsEqualTo(Gpl3 + " (?)");
-        await Assert.That(Violations(component, "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(0);
+        await Assert.That(Violations(component, "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(violations);
         // Which of the two applies is unknown, so allowing one of them is not enough.
         await Assert.That(Violations(component, "GPL-3.0-only")).IsEqualTo(1);
         await Assert.That(Violations(component, "MIT")).IsEqualTo(1);
@@ -163,9 +164,12 @@ public sealed class SharedLicenseTextTests
     [Arguments("name:GPL-3.0-only; non-standard", 1)]
     [Arguments("name:LicenseRef-Commercial", 1)]
     [Arguments("name:AGPL-3.0-only OR LicenseRef-Commercial", 1)]
-    // A single value that names no license says nothing to compare, as beside a text that names one license.
-    [Arguments("name:GPL", 0)]
-    [Arguments("name:GNU General Public License (GPL)", 0)]
+    [Arguments("name:MIT+SSPL-1.0", 1)]
+    [Arguments("name:SSPL-1.0+", 1)]
+    [Arguments("name:GPL-3.0-only+LicenseRef-Commercial", 1)]
+    // Ol cannot read free text, so it cannot say that the text names no other license.
+    [Arguments("name:Server Side Public License", 1)]
+    [Arguments("name:GPL", 1)]
     public async Task Evaluate_ClaimsBesideASharedText_AreNotDropped(string claims, int expected)
     {
         var licenses = string.Join(", ", claims.Split('|').Select(static claim => $$"""{ "license": { "{{claim[..claim.IndexOf(':')]}}": "{{claim[(claim.IndexOf(':') + 1)..]}}" } }"""));
@@ -179,6 +183,17 @@ public sealed class SharedLicenseTextTests
         await Assert.That(component.Status).IsEqualTo(LicenseStatus.Ambiguous);
         await Assert.That(Violations(component, "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(expected);
         await Assert.That(Violations(component, "MIT")).IsEqualTo(1);
+    }
+
+    // The way out for a package that declares only "GPL" is a reviewed baseline entry, and only where the text is allowed.
+    [Test]
+    [Arguments("GPL-3.0-only,GPL-3.0-or-later", true)]
+    [Arguments("MIT", false)]
+    public async Task CanAcknowledge_FreeTextBesideASharedText_FollowsTheAllowList(string allowed, bool expected)
+    {
+        LicenseAllowPolicy.TryCreate(allowed.Split(','), Spdx, out var policy, out _);
+
+        await Assert.That(policy.CanAcknowledge(Reconcile(Declared("GPL"), Text(Gpl3)))).IsEqualTo(expected);
     }
 
     // The bundled SPDX texts. Every expected value is written here, so a corpus or matcher that stops recognizing a text fails.

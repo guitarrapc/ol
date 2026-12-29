@@ -113,10 +113,13 @@ internal static class UnresolvedMechanism
     /// would send the reader to fetch what the scan already has, so it leaves the declared-file mechanism
     /// to files that were not read and lets the outcome of the read explain the rest.
     /// <para>
-    /// The declaration is compared with the declaration the collector followed, because a declared file
-    /// can be installed somewhere else: pip keeps a declared <c>LICENSE.txt</c> under <c>licenses/</c>.
-    /// The installed path is compared only as it stands and is never trimmed to fit, which would merge two
-    /// different files. A leading <c>./</c> names the same file and is the one spelling set aside.
+    /// A path names a document only together with what it is relative to, so each read document is
+    /// compared by exactly one name. A repository file is never the package's file, whatever its path. A
+    /// document the collector reached by following a declaration is known by that declaration, because the
+    /// file can be installed somewhere else: pip keeps a declared <c>LICENSE.txt</c> under
+    /// <c>licenses/</c>, where its installed path spells a different declaration. Only a document found by
+    /// its conventional name is known by its installed path. A leading <c>./</c> names the same file and
+    /// is the one spelling set aside.
     /// </para>
     /// </remarks>
     private static bool WasRead(in ScanComponent component, ReadOnlySpan<byte> declaredPath)
@@ -124,9 +127,9 @@ internal static class UnresolvedMechanism
         string? declared = null;
         for (var i = 0; i < component.CandidateCount; i++)
         {
-            if (component.GetCandidate(i).Evidence.PackageArtifact is not { } document) continue;
+            if (component.GetCandidate(i).Evidence.PackageArtifact is not { Origin: PackageArtifactOrigin.Package } document) continue;
             declared ??= System.Text.Encoding.UTF8.GetString(declaredPath);
-            if (IsSameRelativePath(declared, document.DeclaredPath) || IsSameRelativePath(declared, document.Path)) return true;
+            if (IsSameRelativePath(declared, document.DeclaredPath.Length != 0 ? document.DeclaredPath : document.Path)) return true;
         }
 
         return false;

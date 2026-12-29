@@ -331,7 +331,8 @@ public sealed class DeclaredGitHubFileArtifactCollector
                 target.Path,
                 result.ContentSha256,
                 result.LicenseId is null ? "spdx-template" : result.MatchKind.ToMatcherId(),
-                matcher.CorpusVersion));
+                matcher.CorpusVersion,
+                Origin: PackageArtifactOrigin.RepositoryFile));
         if (result.LicenseId is { } licenseId)
         {
             return LicenseCandidateFactory.CreateFromDocument(licenseId, result.MatchKind, spdxLicenseIndex, evidence);

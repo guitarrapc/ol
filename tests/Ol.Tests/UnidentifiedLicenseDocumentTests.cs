@@ -105,12 +105,19 @@ public sealed class UnidentifiedLicenseDocumentTests
     [Arguments("LICENSE.txt", "licenses/LICENSE.txt", "LICENSE.txt", "license_not_recognized")]
     [Arguments("LICENSE.txt", "licenses/LICENSE.txt", "", "declared_license_file_not_collected")]
     [Arguments("LICENSE.txt", "licenses/LICENSE.txt", "NOTICE.txt", "declared_license_file_not_collected")]
-    public async Task WriteText_DeclaredLicenseFile_IsNotCollectedOnlyWhenItWasNotRead(string declaredPath, string readPath, string followedDeclaration, string expected)
+    // The collector followed LICENSE.txt to licenses/LICENSE.txt. A declaration of licenses/LICENSE.txt names
+    // the file one directory deeper, which was not read, although it is spelled like the installed path.
+    [Arguments("licenses/LICENSE.txt", "licenses/LICENSE.txt", "LICENSE.txt", "declared_license_file_not_collected")]
+    [Arguments("legal/terms.md", "legal/terms.md", "./legal/terms.md", "license_not_recognized")]
+    // A repository file with the same relative path is another document: the package was never opened.
+    [Arguments("LICENSE", "LICENSE", "", "declared_license_file_not_collected", PackageArtifactOrigin.RepositoryFile)]
+    [Arguments("./LICENSE", "LICENSE", "", "declared_license_file_not_collected", PackageArtifactOrigin.RepositoryFile)]
+    public async Task WriteText_DeclaredLicenseFile_IsNotCollectedOnlyWhenItWasNotRead(string declaredPath, string readPath, string followedDeclaration, string expected, PackageArtifactOrigin origin = PackageArtifactOrigin.Package)
     {
         var declared = new LicenseCandidate(LicenseCandidateSource.NuGetRegistry, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
             new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.ArtifactPath, Utf8Slice.FromString(declaredPath))));
         var read = new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized,
-            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:nuget/Example@1.0.0", readPath, "text"u8, "test", declaredPath: followedDeclaration)));
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:nuget/Example@1.0.0", readPath, "text"u8, "test", declaredPath: followedDeclaration) with { Origin = origin }));
         var component = LicenseReconciler.AddCandidate(LicenseReconciler.AddCandidate(
             new ScanComponent(Utf8Slice.FromString("Example"), Utf8Slice.FromString("1.0.0"), default, "nuget", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:nuget/Example@1.0.0"), default, default, [], LicenseCandidateWarnings.None),
             declared), read);

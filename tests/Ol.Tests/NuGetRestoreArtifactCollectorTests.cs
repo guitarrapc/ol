@@ -54,7 +54,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
             await File.WriteAllTextAsync(Path.Combine(packageDirectory, "legal", "terms.md"), "MIT License", Encoding.UTF8);
             await File.WriteAllTextAsync(
                 Path.Combine(packageDirectory, "system.buffers.nuspec"),
-                """<package><metadata><license type="file">legal/terms.md</license></metadata></package>""",
+                """<package><metadata><license type="file">./legal/terms.md</license></metadata></package>""",
                 Encoding.UTF8);
             var (spdx, matcher, components) = CreateCollectionInputs();
 
@@ -62,6 +62,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
 
             var evidence = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1).Evidence.PackageArtifact!;
             await Assert.That(evidence.Path).IsEqualTo("legal/terms.md");
+            await Assert.That(evidence.DeclaredPath).IsEqualTo("./legal/terms.md");
             await Assert.That(result.Summary.DocumentCount).IsEqualTo(1);
         }
         finally

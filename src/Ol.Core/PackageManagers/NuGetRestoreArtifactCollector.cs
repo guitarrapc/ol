@@ -124,9 +124,10 @@ public static class NuGetRestoreArtifactCollector
                 targetCount++;
 
                 string[] licensePaths;
+                string declaredPath;
                 try
                 {
-                    licensePaths = FindLicensePaths(packageDirectory);
+                    licensePaths = FindLicensePaths(packageDirectory, out declaredPath);
                 }
                 catch (IOException)
                 {
@@ -150,7 +151,7 @@ public static class NuGetRestoreArtifactCollector
                         var resolved = matcher.TryMatch(SkipUtf8Bom(bytes), out var licenseId, out var matchKind);
                         var evidence = new LicenseEvidence(
                             LicenseEvidenceKind.PackageArtifact,
-                            PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, resolved ? matchKind.ToMatcherId() : "spdx-template"));
+                            PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, resolved ? matchKind.ToMatcherId() : "spdx-template", declaredPath));
                         LicenseCandidate candidate;
                         if (resolved)
                         {
@@ -337,12 +338,13 @@ public static class NuGetRestoreArtifactCollector
         return null;
     }
 
-    private static string[] FindLicensePaths(string packageDirectory)
+    private static string[] FindLicensePaths(string packageDirectory, out string declaredPath)
     {
         var files = Directory.GetFiles(packageDirectory, "*", SearchOption.TopDirectoryOnly);
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-        var declared = TryReadDeclaredLicensePath(packageDirectory, files);
+        var declared = TryReadDeclaredLicensePath(packageDirectory, files, out declaredPath);
         if (declared is not null) return [declared];
+        declaredPath = string.Empty;
 
         var count = 0;
         for (var i = 0; i < files.Length; i++)
@@ -355,8 +357,9 @@ public static class NuGetRestoreArtifactCollector
         return count == files.Length ? files : files.AsSpan(0, count).ToArray();
     }
 
-    private static string? TryReadDeclaredLicensePath(string packageDirectory, ReadOnlySpan<string> files)
+    private static string? TryReadDeclaredLicensePath(string packageDirectory, ReadOnlySpan<string> files, out string declaredPath)
     {
+        declaredPath = string.Empty;
         for (var i = 0; i < files.Length; i++)
         {
             if (!Path.GetExtension(files[i]).Equals(".nuspec", StringComparison.OrdinalIgnoreCase)) continue;
@@ -372,8 +375,8 @@ public static class NuGetRestoreArtifactCollector
                         continue;
                     }
 
-                    var relativePath = reader.ReadElementContentAsString();
-                    return TryResolveContainedFile(packageDirectory, relativePath);
+                    declaredPath = reader.ReadElementContentAsString();
+                    return TryResolveContainedFile(packageDirectory, declaredPath);
                 }
             }
             catch (XmlException)

@@ -50,6 +50,13 @@ public sealed class PackageArtifactCollectorRegistryTests
             var candidate = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1);
             await Assert.That(candidate.Source).IsEqualTo(LicenseCandidateSource.PackageArtifact);
             await Assert.That(candidate.Evidence.PackageArtifact!.Path).IsEqualTo(logicalPath);
+            // The declaration is kept as the publisher wrote it, which for pip is not where the file is installed.
+            await Assert.That(candidate.Evidence.PackageArtifact.DeclaredPath).IsEqualTo(formatName switch
+            {
+                "cargo-metadata" => "legal/terms.md",
+                "pip-inspect" => "LICENSE.txt",
+                _ => string.Empty,
+            });
             await Assert.That(candidate.Evidence.PackageArtifact.ContentSha256).Length().IsEqualTo(64);
             await Assert.That(candidate.Evidence.PackageArtifact.CorpusVersion).IsEqualTo("test-corpus");
         }

@@ -980,6 +980,7 @@ internal static class ReportRenderer
                     writer.WriteString("contentSha256", artifact.ContentSha256);
                     writer.WriteString("matcher", artifact.Matcher);
                     writer.WriteString("corpusVersion", artifact.CorpusVersion);
+                    if (artifact.DeclaredPath.Length != 0) writer.WriteString("declaredPath", artifact.DeclaredPath);
                 }
 
                 break;

@@ -41,6 +41,22 @@ public sealed class UnidentifiedLicenseDocumentTests
         await Assert.That(Row(text.Stdout, "hidden")).Contains("|matched|");
     }
 
+    /// <summary>
+    /// <c>LICENSE</c> is <c>-</c> only when the component has no license value. A conflict has one, and
+    /// hiding it would make the row say less than the component table above it.
+    /// </summary>
+    [Test]
+    public async Task Scan_ConflictWithUnidentifiedDocument_ShowsTheUncertainLicense()
+    {
+        using var project = Project.Create(includeConflict: true);
+
+        var text = await ScanAsync(project, "text");
+
+        await Assert.That(Row(text.Stdout, "disputed")).Contains("|conflict|");
+        await Assert.That(Row(Section(text.Stdout), "disputed")).IsEqualTo("disputed|1.0.0|ISC, MIT (?)|COPYING|-");
+        await Assert.That(Row(Section(text.Stdout), "unresolved")).IsEqualTo("unresolved|1.0.0|-|LICENSE|-");
+    }
+
     [Test]
     [Arguments("parent")]
     [Arguments("agrees")]
@@ -73,15 +89,28 @@ public sealed class UnidentifiedLicenseDocumentTests
     /// A publisher can declare the very file Ol then read. Reporting that file as not collected would send
     /// the reader to fetch what the scan already has, so only a declared file Ol did not read keeps that reason.
     /// </summary>
+    /// <remarks>
+    /// The declaration and the read file are compared as the publisher wrote them. A collector can find a
+    /// declared file somewhere else in the installed package — pip keeps <c>LICENSE.txt</c> under
+    /// <c>licenses/</c> — so it records the declaration it followed, and that is what is compared. The
+    /// installed path is never trimmed to fit, because that would merge two different files.
+    /// </remarks>
     [Test]
-    [Arguments("LICENSE", "license_not_recognized")]
-    [Arguments("legal/TERMS.txt", "declared_license_file_not_collected")]
-    public async Task WriteText_DeclaredLicenseFile_IsNotCollectedOnlyWhenItWasNotRead(string declaredPath, string expected)
+    [Arguments("LICENSE", "LICENSE", "", "license_not_recognized")]
+    [Arguments("legal/TERMS.txt", "LICENSE", "", "declared_license_file_not_collected")]
+    [Arguments("法務/LICENSE", "法務/LICENSE", "", "license_not_recognized")]
+    [Arguments("法務/LICENSE", "総務/LICENSE", "", "declared_license_file_not_collected")]
+    [Arguments("./LICENSE", "LICENSE", "", "license_not_recognized")]
+    [Arguments("./LICENSE", "LICENSE", "./LICENSE", "license_not_recognized")]
+    [Arguments("LICENSE.txt", "licenses/LICENSE.txt", "LICENSE.txt", "license_not_recognized")]
+    [Arguments("LICENSE.txt", "licenses/LICENSE.txt", "", "declared_license_file_not_collected")]
+    [Arguments("LICENSE.txt", "licenses/LICENSE.txt", "NOTICE.txt", "declared_license_file_not_collected")]
+    public async Task WriteText_DeclaredLicenseFile_IsNotCollectedOnlyWhenItWasNotRead(string declaredPath, string readPath, string followedDeclaration, string expected)
     {
         var declared = new LicenseCandidate(LicenseCandidateSource.NuGetRegistry, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
             new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.ArtifactPath, Utf8Slice.FromString(declaredPath))));
         var read = new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized,
-            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:nuget/Example@1.0.0", "LICENSE", "text"u8, "test")));
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:nuget/Example@1.0.0", readPath, "text"u8, "test", declaredPath: followedDeclaration)));
         var component = LicenseReconciler.AddCandidate(LicenseReconciler.AddCandidate(
             new ScanComponent(Utf8Slice.FromString("Example"), Utf8Slice.FromString("1.0.0"), default, "nuget", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:nuget/Example@1.0.0"), default, default, [], LicenseCandidateWarnings.None),
             declared), read);
@@ -223,7 +252,7 @@ public sealed class UnidentifiedLicenseDocumentTests
     {
         public required string Directory { get; init; }
 
-        public static Project Create(bool includeUnidentified = true, bool includeUnresolved = true)
+        public static Project Create(bool includeUnidentified = true, bool includeUnresolved = true, bool includeConflict = false)
         {
             var directory = Path.Combine(Path.GetTempPath(), $"ol-unidentified-{Guid.NewGuid():N}");
             var mit = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "LICENSE.md"));
@@ -241,6 +270,13 @@ public sealed class UnidentifiedLicenseDocumentTests
                     packages[""]!["dependencies"]!["unresolved"] = "1.0.0";
                     Add(directory, packages, "unresolved", null, null, ("LICENSE", UnidentifiedText));
                 }
+            }
+
+            if (includeConflict)
+            {
+                packages[""]!["dependencies"]!["disputed"] = "1.0.0";
+                // The declaration and one identified document disagree, and a second document identified nothing.
+                Add(directory, packages, "disputed", "ISC", null, ("LICENSE", mit), ("COPYING", UnidentifiedText));
             }
 
             var document = new JsonObject { ["name"] = "app", ["version"] = "1.0.0", ["lockfileVersion"] = 3, ["packages"] = packages };

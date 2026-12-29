@@ -90,4 +90,59 @@ public sealed class PackageArtifactEvidenceTests
         await Assert.That(evidence.GetProperty("corpusVersion").GetString()).IsEqualTo("3.28.0");
         await Assert.That(buffer.WrittenSpan.IndexOf("C:\\"u8)).IsEqualTo(-1);
     }
+
+    /// <summary>
+    /// <c>check</c> explains a report without the package on disk, so the declaration a collector followed
+    /// has to survive the report for a read file not to be reported as not collected.
+    /// </summary>
+    [Test]
+    [Arguments("LICENSE.txt")]
+    [Arguments("")]
+    public async Task RenderJson_DeclaredPath_SurvivesTheReport(string declaredPath)
+    {
+        var candidate = new LicenseCandidate(
+            LicenseCandidateSource.PackageArtifact,
+            LicenseCandidateKind.License,
+            default,
+            default,
+            LicenseStatus.Unknown,
+            false,
+            LicenseCandidateWarnings.SourceLicenseNotRecognized,
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:pypi/example@1.0.0", "licenses/LICENSE.txt", "text"u8, "3.28.0", declaredPath: declaredPath)));
+        var component = new ScanComponent(
+            Utf8Slice.FromString("example"),
+            Utf8Slice.FromString("1.0.0"),
+            default,
+            "pypi",
+            DependencyType.Direct,
+            LicenseStatus.Unknown,
+            Utf8Slice.FromString("pkg:pypi/example@1.0.0"),
+            default,
+            candidate,
+            []);
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            ReportRenderer.WriteJson(
+                writer,
+                new DependencyInventory(default, [], [component], [], []),
+                [component],
+                SpdxData.Load(null),
+                default,
+                default,
+                new PackageMetadataSummary(0, 0, 0, 0, 0, 0, 0, 0, 1, 0),
+                new SourceRepositorySummary(0, 0, 0, 0, 0, 0, "none", 1, 0),
+                new ScanReportScope(true, null, 0, 0));
+        }
+
+        using var json = JsonDocument.Parse(buffer.WrittenMemory);
+        var evidence = json.RootElement.GetProperty("components")[0].GetProperty("licenseCandidates")[0].GetProperty("evidence");
+        await Assert.That(evidence.TryGetProperty("declaredPath", out var written)).IsEqualTo(declaredPath.Length != 0);
+        if (declaredPath.Length != 0) await Assert.That(written.GetString()).IsEqualTo(declaredPath);
+
+        await Assert.That(Ol.Core.Reporting.ScanReportReader.TryRead(buffer.WrittenSpan.ToArray(), out var report, out _)).IsTrue();
+        var restored = report.Components[0].GetCandidate(0).Evidence.PackageArtifact!;
+        await Assert.That(restored.Path).IsEqualTo("licenses/LICENSE.txt");
+        await Assert.That(restored.DeclaredPath).IsEqualTo(declaredPath);
+    }
 }

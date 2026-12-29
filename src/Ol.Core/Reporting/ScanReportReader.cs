@@ -966,6 +966,7 @@ public static class ScanReportReader
         var declaredValue = string.Empty;
         var licenseUrl = string.Empty;
         var documentPath = string.Empty;
+        var documentDeclaredPath = string.Empty;
         var declared = false;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -984,6 +985,7 @@ public static class ScanReportReader
             else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
             else if (reader.ValueTextEquals("path"u8)) documentPath = ReadString(ref reader);
+            else if (reader.ValueTextEquals("declaredPath"u8)) documentDeclaredPath = ReadString(ref reader);
             else
             {
                 reader.Read();
@@ -998,7 +1000,7 @@ public static class ScanReportReader
             : new SourceRepositoryEvidence(string.Empty, string.Empty, null, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, licenseUrl);
         var packageArtifact = kind != LicenseEvidenceKind.PackageArtifact || documentPath.Length == 0
             ? null
-            : new PackageArtifactEvidence(string.Empty, documentPath, string.Empty, string.Empty, string.Empty);
+            : new PackageArtifactEvidence(string.Empty, documentPath, string.Empty, string.Empty, string.Empty, documentDeclaredPath);
 
         return new LicenseEvidence(
             kind,

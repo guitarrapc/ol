@@ -193,13 +193,15 @@ internal static class UnresolvedMechanism
         public readonly bool Has(LicenseCandidateWarnings warning) => (Warnings & warning) != 0;
     }
 
-    /// <summary>Returns the location Ol observed for this reason, or an empty value.</summary>
+    /// <summary>Returns the location that goes with this reason, or an empty value.</summary>
     /// <remarks>
-    /// Only the two mechanisms whose whole point is an unread document supply one: a repository license
-    /// file GitHub could not identify, and a repository URL Ol cannot collect from. It is tied to the
-    /// selected reason rather than to any candidate, because a homepage printed beside an unread license
-    /// file would read as the place that file can be found. Ol never constructs a URL evidence did not
-    /// supply, so a document read from the package itself is named by its path inside that package.
+    /// A place the publisher declared comes first, chosen by the same ranking that selected the reason, so
+    /// the reference is the evidence that made the reason true: a declared file the scan did not read,
+    /// then a declared URL, then a declared file the scan did read. Without a declaration, two mechanisms
+    /// still supply one, tied to the selected reason because a homepage printed beside an unread license
+    /// file would read as the place that file can be found: a document Ol read and could not identify,
+    /// and a repository URL Ol cannot collect from. Ol never constructs a URL evidence did not supply, so
+    /// a document read from the package itself is named by its path inside that package.
     /// </remarks>
     internal static string GetReference(in ScanComponent component, UnresolvedMechanismKind reason)
     {
@@ -207,13 +209,21 @@ internal static class UnresolvedMechanism
         // publisher said the license is rather than a place Ol happened to look. Embedded text names no
         // place at all and is retained with an empty value by design, so it is skipped rather than
         // returned: reporting it would print a blank reference and hide the one a later source states.
+        // Sources speak in no particular order, so the declaration is chosen by what it is rather than by
+        // which came first: the unread file is the one a declared-file reason is about, and showing the
+        // URL of a document already read beside that reason would send the reader to the wrong place.
+        var best = -1;
+        var bestRank = 0;
         for (var i = 0; i < component.CandidateCount; i++)
         {
-            if (component.GetCandidate(i).Evidence.DeclaredReference is { Value.IsEmpty: false } declared)
-            {
-                return declared.Value.ToString();
-            }
+            if (component.GetCandidate(i).Evidence.DeclaredReference is not { Value.IsEmpty: false } declared) continue;
+            var rank = declared.Kind != DeclaredLicenseReferenceKind.ArtifactPath ? 2
+                : WasRead(component, declared.Value.Span) ? 1
+                : 3;
+            if (rank > bestRank) (best, bestRank) = (i, rank);
         }
+
+        if (best >= 0) return component.GetCandidate(best).Evidence.DeclaredReference!.Value.ToString();
 
         var recognized = reason == UnresolvedMechanismKind.LicenseNotRecognized;
         if (!recognized && reason != UnresolvedMechanismKind.UnsupportedSourceRepository)

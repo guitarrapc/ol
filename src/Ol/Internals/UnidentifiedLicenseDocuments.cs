@@ -163,7 +163,11 @@ internal static class UnidentifiedLicenseDocuments
         var joined = string.Empty;
         for (var i = 0; i < component.CandidateCount; i++)
         {
-            if (GetPath(component.GetCandidate(i)) is not { } path) continue;
+            var candidate = component.GetCandidate(i);
+            if (GetPath(candidate) is not { } path) continue;
+            // A repository's file and the package's file can share a path and differ, so the one that is
+            // not inside the package says where it was read from.
+            if (candidate.Evidence.PackageArtifact!.Origin == PackageArtifactOrigin.RepositoryFile) path = "repository: " + path;
             joined = joined.Length == 0 ? path : $"{joined}, {path}";
         }
 

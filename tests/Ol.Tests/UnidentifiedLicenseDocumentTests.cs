@@ -132,6 +132,38 @@ public sealed class UnidentifiedLicenseDocumentTests
     }
 
     /// <summary>
+    /// The reference has to be the evidence that made the reason true. Here the repository file a URL named
+    /// was read, and the file the registry named inside the package was not: sending the reader to the
+    /// URL would point at the document Ol already has. The order sources spoke in must not change that.
+    /// </summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WriteText_DeclaredFileNotCollected_NamesThatFileWhateverTheCandidateOrder(bool registryFirst)
+    {
+        var url = new LicenseCandidate(LicenseCandidateSource.Sbom, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
+            new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.Location, Utf8Slice.FromString("https://github.com/example/project/blob/main/LICENSE"))));
+        var file = new LicenseCandidate(LicenseCandidateSource.PackageRegistry, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
+            new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.ArtifactPath, Utf8Slice.FromString("legal/TERMS.txt"))));
+        var read = new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized,
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:pypi/example@1.0.0", "LICENSE", "text"u8, "test") with { Origin = PackageArtifactOrigin.RepositoryFile }));
+        var component = new ScanComponent(Utf8Slice.FromString("example"), Utf8Slice.FromString("1.0.0"), default, "pypi", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:pypi/example@1.0.0"), default, default, [], LicenseCandidateWarnings.None);
+        component = LicenseReconciler.AddCandidate(component, registryFirst ? file : url);
+        component = LicenseReconciler.AddCandidate(component, registryFirst ? url : file);
+        component = LicenseReconciler.AddCandidate(component, read);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.PipInspect, "test", string.Empty, default), [], [component], [], []);
+        ReportRenderer.WriteText(buffer, inventory, new[] { component }, verbose: false);
+        var output = Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "example"))
+            .IsEqualTo("example|1.0.0|declared_license_file_not_collected|legal/TERMS.txt|-");
+        // The repository's file and the package's file can differ, so the list says which one was read.
+        await Assert.That(Row(Section(output), "example")).IsEqualTo("example|1.0.0|-|repository: LICENSE|-");
+    }
+
+    /// <summary>
     /// An unresolved component is already explained by its mechanism, which has to name the document that
     /// was read. A repository URL is preferred because it can be opened as it stands.
     /// </summary>

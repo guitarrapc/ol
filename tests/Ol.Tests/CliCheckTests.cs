@@ -557,6 +557,44 @@ public sealed class CliCheckTests
         }
     }
 
+    /// <summary>The GPL text one entry of an SBOM listing points at does not hide another entry the allow-list rejects.</summary>
+    [Test]
+    [Arguments("SSPL-1.0", 2)]
+    [Arguments("GPL-3.0-or-later", 0)]
+    public async Task Check_ListedLicenseBesideTheTextOfAnother_IsStillEvaluated(string second, int expected)
+    {
+        var root = FindRepositoryRoot();
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"ol-listed-text-{Guid.NewGuid():N}")).FullName;
+        var cacheRoot = Path.Combine(directory, "cache");
+        var inputPath = Path.Combine(directory, "bom.json");
+        const string location = "https://github.com/example/example/blob/main/LICENSE";
+        await File.WriteAllTextAsync(inputPath, $$"""
+            {
+              "bomFormat": "CycloneDX", "specVersion": "1.6",
+              "components": [ { "bom-ref": "example", "type": "library", "name": "Example", "version": "1.0.0", "purl": "pkg:generic/Example@1.0.0",
+                "licenses": [ { "license": { "id": "GPL-3.0-only", "url": "{{location}}" } }, { "license": { "id": "{{second}}" } } ] } ]
+            }
+            """, Encoding.UTF8);
+        Ol.Core.GitHub.DeclaredGitHubFileTarget.TryCreate(location, out var target);
+        new Ol.Core.GitHub.DeclaredGitHubFileCache(Path.Combine(cacheRoot, "github-file")).Write(target, System.Net.HttpStatusCode.OK, SharedLicenseTextTests.BundledText("GPL-3.0-only", appendix: true));
+        try
+        {
+            var scan = await RunOlAsync(root, "scan", "--input", inputPath, "--cache-dir", cacheRoot, "--format", "Json");
+            await Assert.That(scan.ExitCode).IsEqualTo(0).Because(scan.Stderr);
+            await Assert.That(scan.Stdout.Contains("\"shared-text\"", StringComparison.Ordinal)).IsTrue();
+            var reportPath = Path.Combine(directory, "report.json");
+            await File.WriteAllTextAsync(reportPath, scan.Stdout);
+
+            var check = await RunOlAsync(root, "check", "--report", reportPath, "--allow-licenses", "GPL-3.0-only,GPL-3.0-or-later");
+
+            await Assert.That(check.ExitCode).IsEqualTo(expected).Because(check.Stdout + check.Stderr);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     /// <summary>One cached document is read by the mode of each run, whichever mode read it before.</summary>
     [Test]
     [Arguments(false)]

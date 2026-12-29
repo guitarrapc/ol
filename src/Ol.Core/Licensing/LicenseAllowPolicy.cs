@@ -1,5 +1,6 @@
 ﻿using System.Buffers;
 using System.Collections.Frozen;
+using System.Text;
 using Ol.Core.Spdx;
 
 namespace Ol.Core.Licensing;
@@ -23,6 +24,9 @@ public readonly record struct LicensePolicyViolation(int ComponentIndex, License
 /// <summary>Evaluates completed scan components against normalized SPDX license identifiers.</summary>
 public sealed class LicenseAllowPolicy
 {
+    /// <summary>The bytes an SPDX identifier is written with.</summary>
+    private static readonly SearchValues<byte> LicenseIdBytes = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.+"u8);
+
     private readonly FrozenSet<string> allowedLicenses;
     private readonly FrozenSet<string>? developmentUnionLicenses;
     private readonly PurlPrefixSet? excludedPackages;
@@ -404,8 +408,8 @@ public sealed class LicenseAllowPolicy
         {
             var candidate = component.GetCandidate(i);
             if (candidate.Normalized.IsEmpty) continue;
-            // A claim that is no SPDX expression does not outweigh the text, as it does not outweigh a matched license.
-            if (hasSharedText && candidate.Kind is not (LicenseCandidateKind.LicenseSet or LicenseCandidateKind.SharedText) && candidate.Status is (LicenseStatus.Ambiguous or LicenseStatus.Invalid)) continue;
+            // A lone claim that names no license does not outweigh the text, as it does not outweigh a matched license.
+            if (hasSharedText && IsLoneClaimWithoutLicense(component, i)) continue;
 
             var allowed = candidate.Kind is LicenseCandidateKind.LicenseSet or LicenseCandidateKind.SharedText
                 ? IsAllowedSet(candidate.Normalized.Span)
@@ -416,6 +420,42 @@ public sealed class LicenseAllowPolicy
         }
 
         return stated;
+    }
+
+    /// <summary>Tests whether a candidate is free text that names no license, such as <c>GPL</c>, and its source states nothing else.</summary>
+    /// <remarks>
+    /// The status alone does not tell, because an entry of an SBOM listing is ambiguous although it names its
+    /// license. A source that states several values lists several licenses, so an unreadable one among them is a
+    /// license Ol could not read, and free text that holds an identifier names a license beside words Ol could not read.
+    /// </remarks>
+    private bool IsLoneClaimWithoutLicense(in ScanComponent component, int index)
+    {
+        var claim = component.GetCandidate(index);
+        if (claim.Status is not (LicenseStatus.Ambiguous or LicenseStatus.Invalid) || HoldsLicenseId(claim.Normalized.Span)) return false;
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var other = component.GetCandidate(i);
+            if (i != index && other.Source == claim.Source && other.Kind != LicenseCandidateKind.SharedText && !other.Normalized.IsEmpty) return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Tests whether any word of a value is an SPDX identifier or a <c>LicenseRef</c>.</summary>
+    private bool HoldsLicenseId(ReadOnlySpan<byte> value)
+    {
+        while (!value.IsEmpty)
+        {
+            var length = value.IndexOfAnyExcept(LicenseIdBytes);
+            var word = length < 0 ? value : value[..length];
+            if (word.Length > 11 && Ascii.EqualsIgnoreCase(word[..11], "LicenseRef-"u8)) return true;
+            // The sentence may end on the identifier.
+            if (spdxLicenseIndex.TryNormalizeLicenseIdUtf8(word, out _) || spdxLicenseIndex.TryNormalizeLicenseIdUtf8(word.TrimEnd((byte)'.'), out _)) return true;
+            if (length < 0) return false;
+            value = value[(length + 1)..];
+        }
+
+        return false;
     }
 
     /// <summary>Reports whether the allow-list admits every member of a resolved listing.</summary>

@@ -1621,7 +1621,7 @@ public sealed class SpdxLicenseTextMatcherTests
         _ => Present(text, difference),
     };
 
-    private static List<SpdxLicenseTextTemplate> ReadBundledTemplates()
+    internal static List<SpdxLicenseTextTemplate> ReadBundledTemplates()
     {
         using var stream = typeof(SpdxLicenseTextCorpus).Assembly.GetManifestResourceStream(SpdxLicenseTextCorpus.EmbeddedResourceName)!;
         using var brotli = new BrotliStream(stream, CompressionMode.Decompress);
@@ -1642,7 +1642,7 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     /// <summary>Writes a document from a template, using a text each variable accepts.</summary>
-    private static string RenderTemplate(string template, bool keepOptional, Func<bool> dropWhitespaceBesideRule, Func<string, string>? rewriteLiteral = null)
+    internal static string RenderTemplate(string template, bool keepOptional, Func<bool> dropWhitespaceBesideRule, Func<string, string>? rewriteLiteral = null)
     {
         var document = new StringBuilder();
         var depth = 0;

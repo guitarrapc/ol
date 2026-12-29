@@ -2,6 +2,7 @@ using System.Text;
 using Ol.Core;
 using Ol.Core.Licensing;
 using Ol.Core.PackageManagers;
+using Ol.Core.Sbom;
 using Ol.Core.Spdx;
 
 namespace Ol.Tests;
@@ -150,6 +151,64 @@ public sealed class SharedLicenseTextTests
         await Assert.That(Violations(Reconcile(listing, Text(Gpl3)), "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(1);
     }
 
+    // A shared text is one more fact about the component. It never makes a claim that is not allowed disappear.
+    [Test]
+    // An SBOM that lists licenses keeps each one, although none of them resolves the component.
+    [Arguments("id:GPL-3.0-only|id:SSPL-1.0", 1)]
+    [Arguments("id:GPL-3.0-only|id:GPL-3.0-or-later", 0)]
+    [Arguments("name:GPL|name:Example Commercial License", 1)]
+    // A value Ol cannot read as a whole can still name a license.
+    [Arguments("name:SSPL-1.0 AND Example", 1)]
+    [Arguments("name:GPL-3.0-only; SSPL-1.0; non-standard", 1)]
+    [Arguments("name:GPL-3.0-only; non-standard", 1)]
+    [Arguments("name:LicenseRef-Commercial", 1)]
+    [Arguments("name:AGPL-3.0-only OR LicenseRef-Commercial", 1)]
+    // A single value that names no license says nothing to compare, as beside a text that names one license.
+    [Arguments("name:GPL", 0)]
+    [Arguments("name:GNU General Public License (GPL)", 0)]
+    public async Task Evaluate_ClaimsBesideASharedText_AreNotDropped(string claims, int expected)
+    {
+        var licenses = string.Join(", ", claims.Split('|').Select(static claim => $$"""{ "license": { "{{claim[..claim.IndexOf(':')]}}": "{{claim[(claim.IndexOf(':') + 1)..]}}" } }"""));
+        var sbom = Encoding.UTF8.GetBytes($$"""
+            { "bomFormat": "CycloneDX", "specVersion": "1.6",
+              "components": [ { "bom-ref": "example", "type": "library", "name": "example", "version": "1.0.0", "purl": "pkg:npm/example@1.0.0", "licenses": [ {{licenses}} ] } ] }
+            """);
+        var listed = SbomInputParser.ParseCycloneDxInventory(sbom, 0, Spdx, retainGraph: false).Components.Single();
+        var component = LicenseReconciler.AddCandidate(listed, Text(Gpl3));
+
+        await Assert.That(component.Status).IsEqualTo(LicenseStatus.Ambiguous);
+        await Assert.That(Violations(component, "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(expected);
+        await Assert.That(Violations(component, "MIT")).IsEqualTo(1);
+    }
+
+    // The bundled SPDX texts. Every expected value is written here, so a corpus or matcher that stops recognizing a text fails.
+
+    [Test]
+    [Arguments("GPL-2.0", "", Gpl2, LicenseStatus.Ambiguous)]
+    [Arguments("GPL-3.0", "", Gpl3, LicenseStatus.Ambiguous)]
+    [Arguments("LGPL-2.1", "", "LGPL-2.1-only; LGPL-2.1-or-later", LicenseStatus.Ambiguous)]
+    [Arguments("LGPL-3.0", "", Lgpl3, LicenseStatus.Ambiguous)]
+    [Arguments("AGPL-3.0", "", "AGPL-3.0-only; AGPL-3.0-or-later", LicenseStatus.Ambiguous)]
+    [Arguments("GPL-3.0", "ISC", Gpl3, LicenseStatus.Conflict)]
+    [Arguments("GPL-3.0", "GPL-3.0-only", Gpl3, LicenseStatus.Matched)]
+    [Arguments("GPL-3.0", "GPL-3.0-or-later", Gpl3, LicenseStatus.Matched)]
+    [Arguments("GPL-2.0", "GPL-2.0-or-later", Gpl2, LicenseStatus.Matched)]
+    public async Task Identify_BundledGnuText_IsComparedWithTheDeclaration(string text, string declared, string expectedIds, LicenseStatus expected)
+    {
+        var matcher = SpdxData.Load(null).Matcher;
+        foreach (var licenseId in (string[])[$"{text}-only", $"{text}-or-later"])
+        {
+            // The LGPL-3.0 template can also hold the whole GPL-3.0 text, and a document that holds both texts names neither.
+            foreach (var appendix in text == "LGPL-3.0" ? (bool[])[false] : [true, false])
+            {
+                var document = BundledText(licenseId, appendix);
+                await Assert.That(matcher.TryIdentify(document, out var licenseIds, out var kind)).IsTrue().Because($"{licenseId} {appendix}");
+                await Assert.That(licenseIds).IsEqualTo(expectedIds);
+                await Assert.That(Reconcile(Declared(declared), LicenseCandidateFactory.CreateFromDocument(licenseIds, kind, Spdx, default)).Status).IsEqualTo(expected);
+            }
+        }
+    }
+
     // A baseline must not take in a license the allow-list rejects, and a text whose every license is rejected is one.
     [Test]
     [Arguments("ISC", false)]
@@ -199,6 +258,10 @@ public sealed class SharedLicenseTextTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    internal static byte[] BundledText(string licenseId, bool appendix)
+        => Encoding.UTF8.GetBytes(SpdxLicenseTextMatcherTests.RenderTemplate(
+            SpdxLicenseTextMatcherTests.ReadBundledTemplates().Single(template => template.LicenseId == licenseId).Template, appendix, static () => false));
 
     private static LicenseCandidate Declared(string expression)
         => LicenseCandidateFactory.Create(LicenseCandidateSource.DependencyInput, LicenseCandidateKind.License, Utf8Slice.FromString(expression), Spdx);

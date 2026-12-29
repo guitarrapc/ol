@@ -163,7 +163,7 @@ A component can resolve while a license document Ol read from its package identi
 
 It lists only `matched` components, because the unresolved section already names the document for the others. Every unidentified document is listed whatever its file name and whether or not another document in the same package was identified, because Ol cannot say what an unidentified document contains.
 
-The section states a fact and changes no status. An unidentified document contradicts nothing, and most are ordinary wordings of the declared license: across three npm trees of 274, 564, and 1026 components, 30, 26, and 40 were listed. `check` states the same fact [without changing its result](#contract-check-unidentified-documents).
+The section states a fact and changes no status. An unidentified document contradicts nothing, and most are ordinary wordings of the declared license: across three npm trees of 274, 564, and 1026 components, 21, 8, and 18 were listed. `check` states the same fact [without changing its result](#contract-check-unidentified-documents).
 
 <a id="contract-output-formats"></a>
 <a id="contract-json-report"></a>

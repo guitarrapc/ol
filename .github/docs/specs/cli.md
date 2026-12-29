@@ -273,6 +273,10 @@ When a GitHub rate limit stops source collection, `scan` writes a stderr notice 
 
 `--skip-evidence-packages <prefixes>` disables registry, repository, and cache collection only for matching components. Each remains in the report and receives an `unknown` evidence candidate with `external_evidence_not_collected`; input evidence may still resolve its final status. An unresolved result fails closed in `check` unless a baseline acknowledges that component. Combined with `--no-external-evidence`, the option has no additional effect.
 
+<a id="contract-strict-text-matching"></a>
+
+`--strict` compares license texts only as the SPDX matching guidelines describe. Without it, `scan` also accepts [a few differences that Ol decided are harmless](spdx.md#contract-spdx-license-text-tolerated), such as a missing final period; [spdx.md](spdx.md#contract-spdx-license-text-strict) states exactly what the option turns off. A text that strict matching rejects contributes no identifier, and the component resolves from its other evidence or stays unresolved. The option belongs to `scan` because texts are read there; `check` evaluates the persisted result, and `metadata.spdx.strictTextMatching` records the mode in every report. The summary's `Input` line names the mode when it is strict.
+
 <a id="contract-dependency-filtering"></a>
 
 `--dependency root,direct,transitive,unknown` filters only the rendered view; analysis always uses the complete inventory. When filtering to `direct`, the stderr summary identifies excluded `unknown` relationships, and canonical JSON records the same counts in `metadata.view`. `--sort` accepts `name`, `version`, `license`, `ecosystem`, `dependency`, `status`, and `purl`; default order is `ecosystem,name,version`, ascending. `--group-by` accepts all of those except `purl`, adds `COUNT`, and produces a grouped view. Empty filter, sort, or group lists are invalid.

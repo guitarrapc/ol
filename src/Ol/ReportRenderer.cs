@@ -746,6 +746,7 @@ internal static class ReportRenderer
         writer.WriteString("dataRef", spdx.DataRef);
         writer.WriteString("licensesSha256", spdx.GetLicensesSha256());
         writer.WriteString("exceptionsSha256", spdx.GetExceptionsSha256());
+        writer.WriteBoolean("strictTextMatching", spdx.StrictTextMatching);
         writer.WriteEndObject();
     }
 

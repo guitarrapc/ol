@@ -62,9 +62,10 @@ internal readonly record struct SpdxData(
     string Source,
     string LicenseListVersion,
     string DataRef,
-    SpdxDataDigest Digest)
+    SpdxDataDigest Digest,
+    bool StrictTextMatching = false)
 {
-    private static readonly Lazy<SpdxData> Bundled = new(CreateBundled, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<SpdxData> Bundled = new(static () => CreateBundled(strict: false), LazyThreadSafetyMode.ExecutionAndPublication);
 
     /// <summary>Calculates the active licenses digest. Named as a method because the calculation is not free.</summary>
     public string GetLicensesSha256() => Digest.GetLicensesSha256();
@@ -72,23 +73,27 @@ internal readonly record struct SpdxData(
     /// <summary>Calculates the active exceptions digest. Named as a method because the calculation is not free.</summary>
     public string GetExceptionsSha256() => Digest.GetExceptionsSha256();
 
-    public static SpdxData Load(string? directory)
+    /// <summary>Loads the active SPDX data.</summary>
+    /// <param name="directory">The directory the user named, or nothing for the selected or bundled data.</param>
+    /// <param name="strict">Whether license texts are compared only as the SPDX matching guidelines describe.</param>
+    public static SpdxData Load(string? directory, bool strict = false)
     {
         if (directory is not null and not "")
         {
-            return LoadFromDirectory(directory, "cli-argument", "cli-argument");
+            return LoadFromDirectory(directory, "cli-argument", "cli-argument", strict);
         }
 
         if (SpdxStore.TryGetActiveDirectory(out var activeDirectory))
         {
             var version = SpdxStore.GetActiveVersion();
-            return LoadFromDirectory(activeDirectory, "user", $"ol/spdx/{version}");
+            return LoadFromDirectory(activeDirectory, "user", $"ol/spdx/{version}", strict);
         }
 
-        return Bundled.Value;
+        // Only the common case is retained: one run loads the data once.
+        return strict ? CreateBundled(strict) : Bundled.Value;
     }
 
-    private static SpdxData CreateBundled()
+    private static SpdxData CreateBundled(bool strict)
     {
         var index = new SpdxLicenseIndex(
             SpdxGeneratedLicenseData.LicenseIds,
@@ -100,14 +105,15 @@ internal readonly record struct SpdxData(
             SpdxGeneratedLicenseData.LicenseIdsUtf8);
         return new SpdxData(
             index,
-            LoadBundledMatcher(index),
+            LoadBundledMatcher(index, strict),
             "bundled",
             SpdxGeneratedLicenseData.LicenseListVersion,
             "bundled/spdx/builtin",
-            SpdxDataDigest.ForGeneratedData());
+            SpdxDataDigest.ForGeneratedData(),
+            strict);
     }
 
-    private static SpdxData LoadFromDirectory(string directory, string source, string dataRef)
+    private static SpdxData LoadFromDirectory(string directory, string source, string dataRef, bool strict)
     {
         var licensesPath = Path.Combine(directory, "licenses.json");
         var exceptionsPath = Path.Combine(directory, "exceptions.json");
@@ -119,21 +125,22 @@ internal readonly record struct SpdxData(
         var licenses = ReadSpdxData(licensesPath, "licenses", "licenseId");
         var exceptions = ReadSpdxData(exceptionsPath, "exceptions", "licenseExceptionId");
         var index = new SpdxLicenseIndex(licenses.Ids, exceptions.Ids, licenses.DeprecatedIds, licenses.Names, licenses.SeeAlsoUrls, licenses.SeeAlsoIds);
-        var matcher = LoadMatcher(directory, licenses.Version, index);
+        var matcher = LoadMatcher(directory, licenses.Version, index, strict);
         return new SpdxData(
             index,
             matcher,
             source,
             licenses.Version,
             dataRef,
-            SpdxDataDigest.ForFiles(licensesPath, exceptionsPath));
+            SpdxDataDigest.ForFiles(licensesPath, exceptionsPath),
+            strict);
     }
 
-    private static SpdxLicenseTextMatcher LoadBundledMatcher(SpdxLicenseIndex index)
+    private static SpdxLicenseTextMatcher LoadBundledMatcher(SpdxLicenseIndex index, bool strict)
     {
         using var stream = typeof(SpdxGeneratedLicenseData).Assembly.GetManifestResourceStream(SpdxLicenseTextCorpus.EmbeddedResourceName)
             ?? throw new InvalidOperationException("Bundled SPDX license-text corpus is missing.");
-        var matcher = SpdxLicenseTextCorpus.LoadMatcher(stream, index);
+        var matcher = SpdxLicenseTextCorpus.LoadMatcher(stream, index, strict: strict);
         if (!string.Equals(matcher.CorpusVersion, SpdxGeneratedLicenseData.LicenseListVersion, StringComparison.Ordinal))
         {
             throw new InvalidDataException("Bundled SPDX license-text corpus version does not match the generated license list.");
@@ -142,12 +149,12 @@ internal readonly record struct SpdxData(
         return matcher;
     }
 
-    private static SpdxLicenseTextMatcher LoadMatcher(string directory, string version, SpdxLicenseIndex index)
+    private static SpdxLicenseTextMatcher LoadMatcher(string directory, string version, SpdxLicenseIndex index, bool strict)
     {
         var path = Path.Combine(directory, SpdxLicenseTextCorpus.FileName);
         if (!File.Exists(path)) return new SpdxLicenseTextMatcher(version, [], licenseIndex: index);
         using var stream = File.OpenRead(path);
-        var matcher = SpdxLicenseTextCorpus.LoadMatcher(stream, index);
+        var matcher = SpdxLicenseTextCorpus.LoadMatcher(stream, index, strict: strict);
         if (!string.Equals(matcher.CorpusVersion, version, StringComparison.Ordinal))
         {
             throw new InvalidDataException("SPDX license-text corpus version does not match licenses.json.");

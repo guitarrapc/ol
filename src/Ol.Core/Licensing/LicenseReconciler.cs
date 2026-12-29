@@ -109,19 +109,25 @@ public static class LicenseReconciler
     /// <summary>Shows a shared text and the other claims policy evaluates beside it.</summary>
     /// <remarks>
     /// Such a claim can be what stops the component, so a report that shows the text alone would name only licenses
-    /// the allow-list may hold. A claim of one of the text's own identifiers adds nothing.
+    /// the allow-list may hold. A claim of one of the text's own identifiers adds nothing. Ol writes a set of licenses
+    /// with <c>;</c> and policy reads it, but not free text with the same spelling, so that is shown as a quotation.
     /// </remarks>
     private static Utf8Slice DisplaySharedText(in ScanComponent component, Utf8Slice sharedText)
     {
         var shown = new List<Utf8Slice> { sharedText };
+        HashSet<Utf8Slice>? seen = null;
         for (var i = 0; i < component.CandidateCount; i++)
         {
-            var claim = component.GetCandidate(i).Normalized;
-            if (claim.IsEmpty || shown.Contains(claim) || IsMember(claim.Span, sharedText.Span)) continue;
-            shown.Add(claim);
+            var candidate = component.GetCandidate(i);
+            var claim = candidate.Normalized;
+            if (claim.IsEmpty || claim.Equals(sharedText) && IsSet(candidate) || IsMember(claim.Span, sharedText.Span)) continue;
+            if (!IsSet(candidate) && claim.Span.Contains((byte)';')) claim = Utf8Slice.FromString($"stated as \"{claim}\"");
+            if ((seen ??= []).Add(claim)) shown.Add(claim);
         }
 
         return LicenseText.WithUncertainty(shown);
+
+        static bool IsSet(in LicenseCandidate candidate) => candidate.Kind is LicenseCandidateKind.SharedText or LicenseCandidateKind.LicenseSet;
     }
 
     private static bool IsMember(ReadOnlySpan<byte> license, ReadOnlySpan<byte> sharedText)

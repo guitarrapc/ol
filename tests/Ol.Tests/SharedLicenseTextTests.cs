@@ -91,7 +91,26 @@ public sealed class SharedLicenseTextTests
         }
     }
 
-    // Every pair of bundled templates that requires the same amount of text, joined in both orders.
+    // SPDX publishes one text for each of these groups and for each version of a GNU license. They are written here,
+    // so a matcher that wrongly gives two licenses one answer does not remove the pair from the test below.
+    private static readonly string[][] OtherSharedTexts =
+    [
+        ["CAL-1.0", "CAL-1.0-Combined-Work-Exception"],
+        ["MPL-2.0", "MPL-2.0-no-copyleft-exception"],
+        ["NBPL-1.0", "OLDAP-1.1", "OLDAP-1.2"],
+        ["OFL-1.0", "OFL-1.0-RFN", "OFL-1.0-no-RFN"],
+        ["OFL-1.1", "OFL-1.1-RFN", "OFL-1.1-no-RFN"],
+        ["OLDAP-2.2.2", "OLDAP-2.3"],
+    ];
+
+    // The text a license is published with, named by its first license or by the version of the GNU license.
+    private static string TextOf(string licenseId)
+        => OtherSharedTexts.FirstOrDefault(group => group.Contains(licenseId)) is { } shared ? shared[0]
+            : System.Text.RegularExpressions.Regex.Match(licenseId, @"^(A?GPL|LGPL|GFDL)-\d\.\d(?=$|\+$|-only$|-or-later$|-(no-)?invariants-)") is { Success: true } gnu ? gnu.Value
+            : licenseId;
+
+    // Every pair of bundled templates that requires the same amount of text and belongs to two texts, joined in both
+    // orders without the optional parts.
     [Test]
     public async Task Identify_BundledTextsOfTheSameLength_AreSharedOnlyWhenTheRequiredTextIsTheSame()
     {
@@ -101,7 +120,7 @@ public sealed class SharedLicenseTextTests
             SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length, out _);
             var text = Encoding.UTF8.GetBytes(SpdxLicenseTextMatcherTests.RenderTemplate(template.Template, false, static () => false));
             matcher.TryIdentify(text, out var licenseIds, out _);
-            return (template.LicenseId, Length: length, Ids: licenseIds, Text: text);
+            return (template.LicenseId, Length: length, Ids: licenseIds, Document: text);
         }).ToArray();
         var shared = new List<string>();
         var joined = 0;
@@ -109,10 +128,10 @@ public sealed class SharedLicenseTextTests
         {
             foreach (var one in group)
             {
-                foreach (var two in group.Where(two => two.Ids != one.Ids))
+                foreach (var two in group.Where(two => TextOf(two.LicenseId) != TextOf(one.LicenseId)))
                 {
                     joined++;
-                    if (matcher.TryIdentify((byte[])[.. one.Text, .. "\n\n"u8, .. two.Text], out var licenseIds, out _)) shared.Add($"{one.LicenseId} + {two.LicenseId}: {licenseIds}");
+                    if (matcher.TryIdentify((byte[])[.. one.Document, .. "\n\n"u8, .. two.Document], out var licenseIds, out _)) shared.Add($"{one.LicenseId} + {two.LicenseId}: {licenseIds}");
                 }
             }
         }
@@ -120,13 +139,7 @@ public sealed class SharedLicenseTextTests
         await Assert.That(string.Join('\n', shared)).IsEqualTo("");
         await Assert.That(joined).IsGreaterThan(50);
         // The texts that SPDX publishes for several identifiers, other than the GNU ones, are still found.
-        await Assert.That(string.Join('\n', texts.Select(text => text.Ids).Where(ids => ids.Contains(';') && !ids.Contains("GPL") && !ids.Contains("GFDL")).Distinct().Order(StringComparer.Ordinal))).IsEqualTo(string.Join('\n',
-            "CAL-1.0; CAL-1.0-Combined-Work-Exception",
-            Mpl2,
-            "NBPL-1.0; OLDAP-1.1; OLDAP-1.2",
-            "OFL-1.0; OFL-1.0-RFN; OFL-1.0-no-RFN",
-            "OFL-1.1; OFL-1.1-RFN; OFL-1.1-no-RFN",
-            "OLDAP-2.2.2; OLDAP-2.3"));
+        await Assert.That(string.Join('\n', texts.Select(text => text.Ids).Where(ids => ids.Contains(';') && !ids.Contains("GPL") && !ids.Contains("GFDL")).Distinct().Order(StringComparer.Ordinal))).IsEqualTo(string.Join('\n', OtherSharedTexts.Select(group => string.Join("; ", group))));
     }
 
     [Test]
@@ -224,6 +237,22 @@ public sealed class SharedLicenseTextTests
 
         await Assert.That(Reconcile([.. listed, Text(Gpl3)]).License.ToString()).IsEqualTo(expected);
         await Assert.That(Reconcile([Text(Gpl3), .. listed]).License.ToString()).IsEqualTo(expected);
+    }
+
+    // Free text that spells a set of licenses is not read as one, so it stops the component and is shown apart from the set.
+    [Test]
+    public async Task Reconcile_FreeTextSpelledLikeASet_IsShownApart()
+    {
+        var set = LicenseCandidateFactory.CreateLicenseSet(LicenseCandidateSource.DepsDev, Utf8Slice.FromString(Gpl3), Spdx);
+        foreach (var component in (ScanComponent[])[Reconcile(Declared(Gpl3), Text(Gpl3)), Reconcile(Text(Gpl3), set, Declared(Gpl3), Declared(Gpl3))])
+        {
+            await Assert.That(component.License.ToString()).IsEqualTo($"{Gpl3}, stated as \"{Gpl3}\" (?)");
+            await Assert.That(Violations(component, "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(1);
+        }
+
+        var listed = Reconcile(set, Text(Gpl3));
+        await Assert.That(listed.License.ToString()).IsEqualTo(Gpl3 + " (?)");
+        await Assert.That(Violations(listed, "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(0);
     }
 
     // A shared text is one more fact about the component. The claims beside it are still evaluated.

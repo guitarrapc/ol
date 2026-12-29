@@ -128,7 +128,9 @@ public sealed class UnidentifiedLicenseDocumentTests
         var output = Encoding.UTF8.GetString(buffer.WrittenSpan);
 
         await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "Example"))
-            .IsEqualTo($"Example|1.0.0|{expected}|{declaredPath}|-");
+            // The reference is the evidence the reason rests on: the document that was read, where it was
+            // read, or the declared file that was not.
+            .IsEqualTo($"Example|1.0.0|{expected}|{(expected == "license_not_recognized" ? readPath : declaredPath)}|-");
     }
 
     /// <summary>
@@ -161,6 +163,78 @@ public sealed class UnidentifiedLicenseDocumentTests
             .IsEqualTo("example|1.0.0|declared_license_file_not_collected|legal/TERMS.txt|-");
         // The repository's file and the package's file can differ, so the list says which one was read.
         await Assert.That(Row(Section(output), "example")).IsEqualTo("example|1.0.0|-|repository: LICENSE|-");
+    }
+
+    /// <summary>
+    /// A reason about a document Ol read has to name that document, not another place a publisher
+    /// declared and Ol never opened. Neither the kind of the other declaration nor the order the sources
+    /// spoke in may change it.
+    /// </summary>
+    [Test]
+    [Arguments("repository", false)]
+    [Arguments("repository", true)]
+    [Arguments("package", false)]
+    [Arguments("package", true)]
+    public async Task WriteText_LicenseNotRecognized_NamesTheDocumentThatWasRead(string readFrom, bool reversed)
+    {
+        const string GitHubUrl = "https://github.com/example/project/blob/main/LICENSE";
+        static LicenseCandidate Declares(LicenseCandidateSource source, DeclaredLicenseReferenceKind kind, string value)
+            => new(source, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
+                new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(kind, Utf8Slice.FromString(value))));
+
+        // repository: two URLs were declared and only the GitHub one can be, and was, read.
+        // package: the installed file was read, so the declared URL was never fetched.
+        var first = readFrom == "repository"
+            ? Declares(LicenseCandidateSource.Sbom, DeclaredLicenseReferenceKind.Location, "https://example.org/unread")
+            : Declares(LicenseCandidateSource.PackageRegistry, DeclaredLicenseReferenceKind.ArtifactPath, "LICENSE.txt");
+        var second = Declares(LicenseCandidateSource.Sbom, DeclaredLicenseReferenceKind.Location, GitHubUrl);
+        var document = readFrom == "repository"
+            ? PackageArtifactEvidence.Create("pkg:pypi/example@1.0.0", "LICENSE", "text"u8, "test", declaredPath: GitHubUrl) with { Origin = PackageArtifactOrigin.RepositoryFile }
+            : PackageArtifactEvidence.Create("pkg:pypi/example@1.0.0", "licenses/LICENSE.txt", "text"u8, "test", declaredPath: "LICENSE.txt");
+        var read = new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized,
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: document));
+        var component = new ScanComponent(Utf8Slice.FromString("example"), Utf8Slice.FromString("1.0.0"), default, "pypi", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:pypi/example@1.0.0"), default, default, [], LicenseCandidateWarnings.None);
+        component = LicenseReconciler.AddCandidate(component, reversed ? second : first);
+        component = LicenseReconciler.AddCandidate(component, reversed ? first : second);
+        component = LicenseReconciler.AddCandidate(component, read);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.PipInspect, "test", string.Empty, default), [], [component], [], []);
+        ReportRenderer.WriteText(buffer, inventory, new[] { component }, verbose: false);
+        var output = Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "example"))
+            .IsEqualTo($"example|1.0.0|license_not_recognized|{(readFrom == "repository" ? GitHubUrl : "licenses/LICENSE.txt")}|-");
+    }
+
+    /// <summary>
+    /// A declared URL the scan followed is not an unread location, exactly as a declared file it read is not
+    /// an unread file. With one of two URLs read and identified, the reason is about the other.
+    /// </summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WriteText_DeclaredLocationNotCollected_NamesTheUrlThatWasNotFollowed(bool reversed)
+    {
+        const string GitHubUrl = "https://github.com/example/project/blob/main/LICENSE";
+        static LicenseCandidate Declares(string value)
+            => new(LicenseCandidateSource.Sbom, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
+                new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.Location, Utf8Slice.FromString(value))));
+        // Read, with no warning: what the document said is not what leaves the component unresolved.
+        var read = new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:pypi/example@1.0.0", "LICENSE", "text"u8, "test", declaredPath: GitHubUrl) with { Origin = PackageArtifactOrigin.RepositoryFile }));
+        var component = new ScanComponent(Utf8Slice.FromString("example"), Utf8Slice.FromString("1.0.0"), default, "pypi", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:pypi/example@1.0.0"), default, default, [], LicenseCandidateWarnings.None);
+        component = LicenseReconciler.AddCandidate(component, Declares(reversed ? GitHubUrl : "https://example.org/unread"));
+        component = LicenseReconciler.AddCandidate(component, Declares(reversed ? "https://example.org/unread" : GitHubUrl));
+        component = LicenseReconciler.AddCandidate(component, read);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.PipInspect, "test", string.Empty, default), [], [component], [], []);
+        ReportRenderer.WriteText(buffer, inventory, new[] { component }, verbose: false);
+        var output = Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "example"))
+            .IsEqualTo("example|1.0.0|declared_license_location_not_collected|https://example.org/unread|-");
     }
 
     /// <summary>

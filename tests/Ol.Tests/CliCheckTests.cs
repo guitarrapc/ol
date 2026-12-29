@@ -588,6 +588,11 @@ public sealed class CliCheckTests
             var check = await RunOlAsync(root, "check", "--report", reportPath, "--allow-licenses", "GPL-3.0-only,GPL-3.0-or-later");
 
             await Assert.That(check.ExitCode).IsEqualTo(expected).Because(check.Stdout + check.Stderr);
+
+            // The details name the license that stops the component, not only the allowed text.
+            var markdown = await RunOlAsync(root, "check", "--report", reportPath, "--allow-licenses", "GPL-3.0-only,GPL-3.0-or-later", "--format", "markdown");
+            await Assert.That(markdown.ExitCode).IsEqualTo(expected);
+            await Assert.That(markdown.Stdout.Contains("| GPL-3.0-only; GPL-3.0-or-later, SSPL-1.0 (?) | license is ambiguous |", StringComparison.Ordinal)).IsEqualTo(expected == 2).Because(markdown.Stdout);
         }
         finally
         {

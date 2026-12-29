@@ -315,7 +315,7 @@ public sealed class SpdxLicenseTextMatcher
             var words = wordBounds.AsSpan(0, boundCount);
             if (best >= 0)
             {
-                if (HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(best, foldedText, words)) return false;
+                if (!IsOneText(best, tied) || HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(best, foldedText, words)) return false;
                 if (tied is not null || patterns[best].GetGrants(patterns).Length != 0) return TryListShared(best, tied, text, foldedText, ref licenseId, ref kind);
                 licenseId = patterns[best].LicenseId;
             }
@@ -457,7 +457,7 @@ public sealed class SpdxLicenseTextMatcher
     /// <remarks>
     /// A template whose variable accepts arbitrary text also accepts a longer license that ends in its own
     /// text. The longer license's template requires that text, so it explains more of the document. Two
-    /// matching templates that require the same amount are both kept, because the text does not tell them apart.
+    /// matching templates that require the same amount are both kept, and <see cref="IsOneText"/> compares what they require.
     /// </remarks>
     /// <returns><see langword="false" /> when the work limit was spent, which resolves nothing.</returns>
     private bool TryConsider(int patternIndex, ReadOnlySpan<char> foldedText, ref int best, ref List<int>? tied)
@@ -474,6 +474,23 @@ public sealed class SpdxLicenseTextMatcher
         else if (pattern.RequiredLength == patterns[best].RequiredLength)
         {
             (tied ??= []).Add(patternIndex);
+        }
+
+        return true;
+    }
+
+    /// <summary>Tests whether the matching templates that require the same amount of text require the same text.</summary>
+    /// <remarks>
+    /// Only then do their licenses share a text. Templates of two licenses can require the same amount by chance and
+    /// both match a document that joins the two texts, each through a variable that accepts the other.
+    /// </remarks>
+    private bool IsOneText(int best, List<int>? tied)
+    {
+        if (tied is null) return true;
+        var required = patterns[best].GetRequiredWords(templateBytes);
+        foreach (var index in tied)
+        {
+            if (!required.AsSpan().SequenceEqual(patterns[index].GetRequiredWords(templateBytes))) return false;
         }
 
         return true;
@@ -650,6 +667,7 @@ public sealed class SpdxLicenseTextMatcher
         private SpdxLicenseTemplateProgram? containedProgram;
         private SpdxLicenseTemplateProgram? strictProgram;
         private ulong[]? ownRuns;
+        private ulong[]? requiredWords;
         private string[]? grants;
 
         public TemplatePattern(string licenseId, string template, RequiredAnchors anchors)
@@ -722,6 +740,17 @@ public sealed class SpdxLicenseTextMatcher
             {
                 ArrayPool<char>.Shared.Return(rented);
             }
+        }
+
+        /// <summary>Gets the words the template requires outside optional rules and variables, in order, read on first use.</summary>
+        public ulong[] GetRequiredWords(byte[]? templateBytes)
+        {
+            var current = Volatile.Read(ref requiredWords);
+            if (current is not null) return current;
+            var words = new List<ulong>();
+            SpdxLicenseTemplateProgram.ReadRequiredWords(template ?? StrictUtf8.GetString(templateBytes!.AsSpan(templateOffset, templateLength)), words);
+            var created = words.ToArray();
+            return Interlocked.CompareExchange(ref requiredWords, created, null) ?? created;
         }
 
         /// <summary>Gets the runs of words that tie a document's words to this template, read on first use.</summary>

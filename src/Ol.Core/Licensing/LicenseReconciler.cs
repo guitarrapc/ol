@@ -90,7 +90,7 @@ public static class LicenseReconciler
                 1 => (matched[0], LicenseStatus.Matched),
                 > 1 => (LicenseText.Conflict(matched[0], matched[1]), LicenseStatus.Conflict),
                 // A text Ol read outranks a claim it could not read, as a single matched text does.
-                _ when sharedText is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Ambiguous),
+                _ when sharedText is { } value => (DisplaySharedText(component, value.Normalized), LicenseStatus.Ambiguous),
                 _ when invalid is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Invalid),
                 _ when ambiguous is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Ambiguous),
                 _ when hasError => (default(Utf8Slice), LicenseStatus.Error),
@@ -104,6 +104,34 @@ public static class LicenseReconciler
             Array.Clear(matched, 0, matchedCount);
             ArrayPool<Utf8Slice>.Shared.Return(matched);
         }
+    }
+
+    /// <summary>Shows a shared text and the other claims policy evaluates beside it.</summary>
+    /// <remarks>
+    /// Such a claim can be what stops the component, so a report that shows the text alone would name only licenses
+    /// the allow-list may hold. A claim of one of the text's own identifiers adds nothing.
+    /// </remarks>
+    private static Utf8Slice DisplaySharedText(in ScanComponent component, Utf8Slice sharedText)
+    {
+        var shown = new List<Utf8Slice> { sharedText };
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var claim = component.GetCandidate(i).Normalized;
+            if (claim.IsEmpty || shown.Contains(claim) || IsMember(claim.Span, sharedText.Span)) continue;
+            shown.Add(claim);
+        }
+
+        return LicenseText.WithUncertainty(shown);
+    }
+
+    private static bool IsMember(ReadOnlySpan<byte> license, ReadOnlySpan<byte> sharedText)
+    {
+        foreach (var range in sharedText.Split("; "u8))
+        {
+            if (sharedText[range].SequenceEqual(license)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>

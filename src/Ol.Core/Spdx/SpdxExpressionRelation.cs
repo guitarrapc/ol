@@ -110,7 +110,8 @@ internal static class SpdxExpressionRelation
     private static bool IsLicenseOfText(ReadOnlySpan<byte> license, ReadOnlySpan<byte> sharing)
     {
         var exception = license.IndexOf(" WITH "u8);
-        if (exception >= 0) license = license[..exception];
+        // Ol accepts and keeps parentheses around the license before WITH.
+        if (exception >= 0) license = Unwrap(license[..exception]);
         if (license.SequenceEqual(sharing)) return true;
         if (!sharing.EndsWith("-only"u8)) return false;
 

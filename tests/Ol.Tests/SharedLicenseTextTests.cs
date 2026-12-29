@@ -74,6 +74,61 @@ public sealed class SharedLicenseTextTests
         await Assert.That(licenseIds).IsEqualTo("A; B");
     }
 
+    // Two licenses can require the same amount of text without sharing it.
+    [Test]
+    [Arguments("X11-no-permit-persons", "MIT-advertising")]
+    [Arguments("MIT-advertising", "X11-no-permit-persons")]
+    public async Task Identify_TextsOfTwoLicensesOfTheSameLength_NamesNothing(string first, string second)
+    {
+        var matcher = SpdxData.Load(null).Matcher;
+        foreach (var (firstAppendix, secondAppendix) in ((bool, bool)[])[(true, true), (true, false), (false, true), (false, false)])
+        {
+            byte[] one = BundledText(first, firstAppendix), two = BundledText(second, secondAppendix);
+
+            await Assert.That(matcher.TryIdentify((byte[])[.. one, .. "\n\n"u8, .. two], out var licenseIds, out _)).IsFalse().Because(licenseIds);
+            await Assert.That(matcher.TryIdentify(one, out licenseIds, out _)).IsTrue();
+            await Assert.That(licenseIds).IsEqualTo(first);
+        }
+    }
+
+    // Every pair of bundled templates that requires the same amount of text, joined in both orders.
+    [Test]
+    public async Task Identify_BundledTextsOfTheSameLength_AreSharedOnlyWhenTheRequiredTextIsTheSame()
+    {
+        var matcher = SpdxData.Load(null).Matcher;
+        var texts = SpdxLicenseTextMatcherTests.ReadBundledTemplates().Select(template =>
+        {
+            SpdxLicenseTemplateProgram.FindRequiredWords(template.Template, out _, out _, out var length, out _);
+            var text = Encoding.UTF8.GetBytes(SpdxLicenseTextMatcherTests.RenderTemplate(template.Template, false, static () => false));
+            matcher.TryIdentify(text, out var licenseIds, out _);
+            return (template.LicenseId, Length: length, Ids: licenseIds, Text: text);
+        }).ToArray();
+        var shared = new List<string>();
+        var joined = 0;
+        foreach (var group in texts.GroupBy(text => text.Length))
+        {
+            foreach (var one in group)
+            {
+                foreach (var two in group.Where(two => two.Ids != one.Ids))
+                {
+                    joined++;
+                    if (matcher.TryIdentify((byte[])[.. one.Text, .. "\n\n"u8, .. two.Text], out var licenseIds, out _)) shared.Add($"{one.LicenseId} + {two.LicenseId}: {licenseIds}");
+                }
+            }
+        }
+
+        await Assert.That(string.Join('\n', shared)).IsEqualTo("");
+        await Assert.That(joined).IsGreaterThan(50);
+        // The texts that SPDX publishes for several identifiers, other than the GNU ones, are still found.
+        await Assert.That(string.Join('\n', texts.Select(text => text.Ids).Where(ids => ids.Contains(';') && !ids.Contains("GPL") && !ids.Contains("GFDL")).Distinct().Order(StringComparer.Ordinal))).IsEqualTo(string.Join('\n',
+            "CAL-1.0; CAL-1.0-Combined-Work-Exception",
+            Mpl2,
+            "NBPL-1.0; OLDAP-1.1; OLDAP-1.2",
+            "OFL-1.0; OFL-1.0-RFN; OFL-1.0-no-RFN",
+            "OFL-1.1; OFL-1.1-RFN; OFL-1.1-no-RFN",
+            "OLDAP-2.2.2; OLDAP-2.3"));
+    }
+
     [Test]
     // The guidelines allow the text as written, or no template of it does.
     [Arguments("A", "B", "intro shared text", true)]
@@ -104,6 +159,10 @@ public sealed class SharedLicenseTextTests
     [Arguments("GPL-3.0+", Gpl3, LicenseStatus.Matched)]
     [Arguments("GPL-2.0-only WITH Classpath-exception-2.0", Gpl2, LicenseStatus.Matched)]
     [Arguments("GPL-2.0-with-classpath-exception", Gpl2, LicenseStatus.Matched)]
+    // Ol keeps the parentheses it accepts before WITH.
+    [Arguments("(GPL-2.0-only) WITH Classpath-exception-2.0", Gpl2, LicenseStatus.Matched)]
+    [Arguments("MIT OR ((GPL-2.0-or-later) WITH Classpath-exception-2.0)", Gpl2, LicenseStatus.Matched)]
+    [Arguments("(MIT) WITH Classpath-exception-2.0", Gpl2, LicenseStatus.Conflict)]
     [Arguments("MPL-2.0", Mpl2, LicenseStatus.Matched)]
     // A choice or a conjunction that names it.
     [Arguments("MIT OR GPL-3.0-only", Gpl3, LicenseStatus.Matched)]
@@ -137,7 +196,7 @@ public sealed class SharedLicenseTextTests
         var component = Reconcile(Declared(declared), Text(Gpl3));
 
         await Assert.That(component.Status).IsEqualTo(LicenseStatus.Ambiguous);
-        await Assert.That(component.License.ToString()).IsEqualTo(Gpl3 + " (?)");
+        await Assert.That(component.License.ToString()).IsEqualTo(declared.Length == 0 ? Gpl3 + " (?)" : $"{Gpl3}, {declared} (?)");
         await Assert.That(Violations(component, "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(violations);
         // Which of the two applies is unknown, so allowing one of them is not enough.
         await Assert.That(Violations(component, "GPL-3.0-only")).IsEqualTo(1);
@@ -150,6 +209,21 @@ public sealed class SharedLicenseTextTests
         var listing = LicenseCandidateFactory.CreateLicenseSet(LicenseCandidateSource.DepsDev, Utf8Slice.FromString("GPL-3.0-only; SSPL-1.0"), Spdx);
 
         await Assert.That(Violations(Reconcile(listing, Text(Gpl3)), "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(1);
+    }
+
+    // The claims that can stop the component are shown beside the text, each once and without the identifiers of the text.
+    [Test]
+    [Arguments("GPL-3.0-only|SSPL-1.0", Gpl3 + ", SSPL-1.0 (?)")]
+    [Arguments("SSPL-1.0|GPL-3.0-or-later|See EULA|SSPL-1.0", Gpl3 + ", SSPL-1.0, See EULA (?)")]
+    [Arguments("GPL-3.0-only|LGPL-3.0-only", Gpl3 + ", LGPL-3.0-only (?)")]
+    [Arguments("GPL-3.0-only|GPL-3.0-or-later", Gpl3 + " (?)")]
+    [Arguments("SSPL-1.0 AND (", Gpl3 + ", SSPL-1.0 AND ( (?)")]
+    public async Task Reconcile_ClaimsBesideASharedText_AreShown(string claims, string expected)
+    {
+        var listed = claims.Split('|').Select(static claim => Declared(claim) is var candidate && candidate.Status == LicenseStatus.Matched ? candidate with { Status = LicenseStatus.Ambiguous } : candidate);
+
+        await Assert.That(Reconcile([.. listed, Text(Gpl3)]).License.ToString()).IsEqualTo(expected);
+        await Assert.That(Reconcile([Text(Gpl3), .. listed]).License.ToString()).IsEqualTo(expected);
     }
 
     // A shared text is one more fact about the component. The claims beside it are still evaluated.

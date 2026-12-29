@@ -12,7 +12,8 @@ namespace Ol.Internals;
 /// A component that resolves from its other evidence alone reads exactly like one whose document
 /// agreed. A package that declares MIT and ships another license's text is therefore invisible unless
 /// the document itself is named. This is a statement and not a status: a document Ol could not
-/// identify contradicts nothing, and most of them are ordinary wordings of the declared license. An
+/// identify yields no identifier to compare with the declaration, so Ol cannot tell a restatement of
+/// the declared license from a different one. An
 /// unresolved component is listed too, because the one mechanism <see cref="UnresolvedMechanism"/>
 /// selects for it can be about something else, such as collection that was skipped, and then names
 /// no document.

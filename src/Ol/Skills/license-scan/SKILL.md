@@ -100,7 +100,7 @@ In Markdown output, read the `Violations` summary first. It groups violations by
 | `unsupported_package_metadata`, `package_metadata_unversioned_purl` | ol has no provider for that ecosystem, or the purl names no single version. | Fix the input, or accept the limitation. |
 | `-` on a `license is not allowed` row | The license resolved; policy rejected it. | Allow-list decision, never a baseline one. |
 
-A component can ship a license text ol could not identify, and still pass on its declared license. `check` counts these as `With an unidentified license document`; `--verbose` and the scan report's `Unidentified license documents` section list them. The result does not change, because most are ordinary wordings of the declared license. Open the document when it is new or the package matters: it can hold a different license than the one declared.
+A component can ship a license text ol could not identify, and still pass on its declared license. `check` counts these as `With an unidentified license document`; `--verbose` and the scan report's `Unidentified license documents` section list them. The result does not change, because ol cannot tell whether such a document restates the declared license or holds a different one. Open the document when it is new or the package matters.
 
 `--allow-dev-licenses` relaxes only components a resolver proved development-only. An input that determines no usage — an SBOM, Yarn, NuGet, Go, pip, Bundler — abstains rather than cancelling that proof, but a component no input classified stays unknown and is never relaxed.
 

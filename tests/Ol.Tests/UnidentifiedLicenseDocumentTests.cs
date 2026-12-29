@@ -14,7 +14,7 @@ namespace Ol.Tests;
 /// <remarks>
 /// A package that declares MIT and ships the text of another license resolves to MIT when Ol cannot
 /// identify that text, and the row reads exactly like one whose document agreed. The scan keeps the
-/// status, because an unidentified document contradicts nothing, but has to say the document exists.
+/// status, because an unidentified document yields no identifier to compare, but has to say the document exists.
 /// </remarks>
 public sealed class UnidentifiedLicenseDocumentTests
 {
@@ -37,7 +37,7 @@ public sealed class UnidentifiedLicenseDocumentTests
         await Assert.That(Row(section, "NAME")).IsEqualTo("NAME|VERSION|LICENSE|DOCUMENT|PATH");
         await Assert.That(Row(section, "hidden")).IsEqualTo("hidden|1.0.0|MIT|COPYING, LICENSE|pkg:npm/parent@1.0.0 > pkg:npm/hidden@1.0.0");
         await Assert.That(Section(markdown.Stdout)).Contains("| hidden | 1.0.0 | MIT | COPYING, LICENSE | pkg:npm/parent@1.0.0 &gt; pkg:npm/hidden@1.0.0 |");
-        // The document contradicts nothing Ol can state, so the resolved status stands.
+        // The document yields no identifier, so the resolved status stands.
         await Assert.That(Row(text.Stdout, "hidden")).Contains("|matched|");
     }
 
@@ -267,6 +267,32 @@ public sealed class UnidentifiedLicenseDocumentTests
 
         static LicenseCandidate Unidentified(LicenseCandidateSource source, LicenseEvidence evidence)
             => new(source, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized, evidence);
+    }
+
+    /// <summary>
+    /// GitHub can report a license file it could not identify without giving its URL. The reason is then
+    /// about a document no evidence locates, and an unread URL some other source declared is not that
+    /// document, so the reference is left empty rather than filled with it.
+    /// </summary>
+    [Test]
+    public async Task WriteText_LicenseNotRecognizedWithoutALocatedDocument_LeavesTheReferenceEmpty()
+    {
+        const LicenseCandidateWarnings warning = LicenseCandidateWarnings.SourceLicenseNotRecognized;
+        const string reason = "license_not_recognized";
+        var declared = new LicenseCandidate(LicenseCandidateSource.Sbom, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
+            new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.Location, Utf8Slice.FromString("https://example.org/unread"))));
+        // Neither a license URL nor a raw repository value: nothing the reason is about can be pointed at.
+        var repository = new LicenseCandidate(LicenseCandidateSource.GitHubLicenseApi, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, warning,
+            new LicenseEvidence(LicenseEvidenceKind.SourceRepository, SourceRepository: new SourceRepositoryEvidence("github.com/example/project", "main", 200, "key", "COPYING", "sha", "other", "Other", string.Empty)));
+        var component = new ScanComponent(Utf8Slice.FromString("example"), Utf8Slice.FromString("1.0.0"), default, "npm", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:npm/example@1.0.0"), default, default, [], LicenseCandidateWarnings.None);
+        component = LicenseReconciler.AddCandidate(LicenseReconciler.AddCandidate(component, declared), repository);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.NpmPackageLock, "test", string.Empty, default), [], [component], [], []);
+        ReportRenderer.WriteText(buffer, inventory, new[] { component }, verbose: false);
+        var output = Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "example")).IsEqualTo($"example|1.0.0|{reason}|-|-");
     }
 
     [Test]

@@ -359,8 +359,9 @@ public sealed record SourceRepositoryEvidence(
 /// <param name="ContentSha256">The lowercase SHA-256 of the exact document bytes.</param>
 /// <param name="DeclaredPath">
 /// The publisher's declaration the collector followed to this document, exactly as written, or empty when
-/// the document was found by its conventional name. It can differ from <paramref name="Path"/>, which is
-/// where the file sits in the installed package.
+/// the document was found by its conventional name. For a package it is a declared path and can differ
+/// from <paramref name="Path"/>, which is where the file sits in the installed package. For a repository
+/// file it is the declared URL.
 /// </param>
 /// <param name="Origin">Where the document was read from, which decides what <paramref name="Path"/> is relative to.</param>
 /// <param name="Matcher">The stable matcher identifier.</param>

@@ -29,6 +29,8 @@ public sealed class DeclaredGitHubFileArtifactCollectorTests
         await Assert.That(candidate.Evidence.PackageArtifact!.Artifact).IsEqualTo("pkg:nuget/System.Buffers@4.5.1");
         await Assert.That(candidate.Evidence.PackageArtifact.Path).IsEqualTo("LICENSE.TXT");
         await Assert.That(candidate.Evidence.PackageArtifact.Origin).IsEqualTo(PackageArtifactOrigin.RepositoryFile);
+        // The URL that was followed is kept, so a report can tell this declaration from another one that was not read.
+        await Assert.That(candidate.Evidence.PackageArtifact.DeclaredPath).IsEqualTo("https://github.com/dotnet/corefx/blob/master/LICENSE.TXT");
         await Assert.That(candidate.Evidence.PackageArtifact.ContentSha256).Length().IsEqualTo(64);
         await Assert.That(candidate.Evidence.PackageArtifact.CorpusVersion).IsEqualTo("test-corpus");
     }

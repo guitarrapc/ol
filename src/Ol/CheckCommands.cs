@@ -581,7 +581,7 @@ internal static class CheckRenderer
     }
 
     /// <summary>
-    /// States how many resolved components rest on evidence other than the document they ship.
+    /// States how many components ship a license document Ol read and could not identify.
     /// </summary>
     /// <remarks>
     /// A count rather than the rows, because a gate runs on every change and most of these documents are
@@ -591,7 +591,7 @@ internal static class CheckRenderer
     {
         if (count == 0) return;
 
-        WriteUtf8(writer, "Resolved beside an unidentified license document: "u8);
+        WriteUtf8(writer, "With an unidentified license document: "u8);
         WriteInt32(writer, count);
         WriteUtf8(writer, count == 1 ? " component."u8 : " components."u8);
         if (!verbose) WriteUtf8(writer, " List with --verbose."u8);
@@ -669,7 +669,7 @@ internal static class CheckRenderer
 
         if (!unidentifiedDocuments.IsEmpty)
         {
-            WriteMarkdownCountTextRow(writer, "Resolved beside an unidentified license document"u8, unidentifiedDocuments.Length);
+            WriteMarkdownCountTextRow(writer, "With an unidentified license document"u8, unidentifiedDocuments.Length);
         }
 
         if (report.DeclaresNoComponents)

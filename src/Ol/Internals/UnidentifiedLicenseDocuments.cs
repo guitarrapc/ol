@@ -6,22 +6,24 @@ using Ol.Core.Reporting;
 namespace Ol.Internals;
 
 /// <summary>
-/// States which resolved components carry a license document Ol read and could not identify.
+/// States which components carry a license document Ol read and could not identify.
 /// </summary>
 /// <remarks>
-/// Such a component resolves from its other evidence alone, and its row reads exactly like one whose
-/// document agreed. A package that declares MIT and ships another license's text is therefore invisible
-/// unless the document itself is named. This is a statement and not a status: a document Ol could not
+/// A component that resolves from its other evidence alone reads exactly like one whose document
+/// agreed. A package that declares MIT and ships another license's text is therefore invisible unless
+/// the document itself is named. This is a statement and not a status: a document Ol could not
 /// identify contradicts nothing, and most of them are ordinary wordings of the declared license. An
-/// unresolved component is left to <see cref="UnresolvedMechanism"/>, which already names its document.
+/// unresolved component is listed too, because the one mechanism <see cref="UnresolvedMechanism"/>
+/// selects for it can be about something else, such as collection that was skipped, and then names
+/// no document.
 /// </remarks>
 internal static class UnidentifiedLicenseDocuments
 {
     private static ReadOnlySpan<byte> HeadingUtf8 => "Unidentified license documents"u8;
 
-    private static ReadOnlySpan<byte> SentenceUtf8 => "Ol read these documents and could not identify a license in them; LICENSE comes from other evidence."u8;
+    private static ReadOnlySpan<byte> SentenceUtf8 => "Ol read these documents and could not identify a license in them; LICENSE, when present, comes from other evidence."u8;
 
-    /// <summary>Selects the resolved, non-root components that carry an unidentified document.</summary>
+    /// <summary>Selects the non-root components that carry an unidentified document, whatever their status.</summary>
     /// <param name="components">The report components.</param>
     /// <param name="policy">The policy whose scope narrows the selection, or <see langword="null"/> for every component.</param>
     /// <returns>Component indexes in report order. Empty when there is nothing to state.</returns>
@@ -31,8 +33,7 @@ internal static class UnidentifiedLicenseDocuments
         for (var i = 0; i < components.Length; i++)
         {
             ref readonly var component = ref components[i];
-            if (component.Status != LicenseStatus.Matched
-                || component.DependencyType == DependencyType.Root
+            if (component.DependencyType == DependencyType.Root
                 || !HasDocument(component)
                 || (policy is not null && !policy.IsInScope(component)))
             {

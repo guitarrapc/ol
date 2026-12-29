@@ -19,7 +19,7 @@ namespace Ol.Tests;
 public sealed class UnidentifiedLicenseDocumentTests
 {
     private const string Heading = "Unidentified license documents";
-    private const string CountPrefix = "Resolved beside an unidentified license document: ";
+    private const string CountPrefix = "With an unidentified license document: ";
     private const string UnidentifiedText = "Custom terms. Commercial use needs written permission from the author.";
 
     private static readonly SemaphoreSlim CliGate = new(1, 1);
@@ -44,7 +44,6 @@ public sealed class UnidentifiedLicenseDocumentTests
     [Test]
     [Arguments("parent")]
     [Arguments("agrees")]
-    [Arguments("unresolved")]
     public async Task Scan_WithoutAResolvedUnidentifiedDocument_IsNotListed(string name)
     {
         using var project = Project.Create();
@@ -52,6 +51,48 @@ public sealed class UnidentifiedLicenseDocumentTests
         var result = await ScanAsync(project, "text");
 
         await Assert.That(TryRow(Section(result.Stdout), name)).IsNull();
+    }
+
+    /// <summary>
+    /// The mechanism that explains an unresolved component can be about something else entirely, such as
+    /// collection that was skipped, and then it names no document. The document is listed regardless.
+    /// </summary>
+    [Test]
+    public async Task Scan_UnresolvedWithUnidentifiedDocument_ListsTheDocument()
+    {
+        using var project = Project.Create();
+
+        var result = await ScanAsync(project, "text");
+
+        await Assert.That(Row(result.Stdout[result.Stdout.IndexOf("Unresolved components", StringComparison.Ordinal)..], "unresolved"))
+            .StartsWith("unresolved|1.0.0|external_evidence_not_collected|");
+        await Assert.That(Row(Section(result.Stdout), "unresolved")).IsEqualTo("unresolved|1.0.0|-|LICENSE|-");
+    }
+
+    /// <summary>
+    /// A publisher can declare the very file Ol then read. Reporting that file as not collected would send
+    /// the reader to fetch what the scan already has, so only a declared file Ol did not read keeps that reason.
+    /// </summary>
+    [Test]
+    [Arguments("LICENSE", "license_not_recognized")]
+    [Arguments("legal/TERMS.txt", "declared_license_file_not_collected")]
+    public async Task WriteText_DeclaredLicenseFile_IsNotCollectedOnlyWhenItWasNotRead(string declaredPath, string expected)
+    {
+        var declared = new LicenseCandidate(LicenseCandidateSource.NuGetRegistry, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.None,
+            new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.ArtifactPath, Utf8Slice.FromString(declaredPath))));
+        var read = new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized,
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:nuget/Example@1.0.0", "LICENSE", "text"u8, "test")));
+        var component = LicenseReconciler.AddCandidate(LicenseReconciler.AddCandidate(
+            new ScanComponent(Utf8Slice.FromString("Example"), Utf8Slice.FromString("1.0.0"), default, "nuget", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:nuget/Example@1.0.0"), default, default, [], LicenseCandidateWarnings.None),
+            declared), read);
+
+        var buffer = new ArrayBufferWriter<byte>();
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.NuGetAssets, "test", string.Empty, default), [], [component], [], []);
+        ReportRenderer.WriteText(buffer, inventory, new[] { component }, verbose: false);
+        var output = Encoding.UTF8.GetString(buffer.WrittenSpan);
+
+        await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "Example"))
+            .IsEqualTo($"Example|1.0.0|{expected}|{declaredPath}|-");
     }
 
     /// <summary>
@@ -80,7 +121,7 @@ public sealed class UnidentifiedLicenseDocumentTests
 
         await Assert.That(Row(output[output.IndexOf("Unresolved components", StringComparison.Ordinal)..], "unresolved"))
             .IsEqualTo($"unresolved|1.0.0|license_not_recognized|{expected}|-");
-        await Assert.That(output).DoesNotContain(Heading);
+        await Assert.That(Row(Section(output), "unresolved")).IsEqualTo("unresolved|1.0.0|-|LICENSE|-");
 
         static LicenseCandidate Unidentified(LicenseCandidateSource source, LicenseEvidence evidence)
             => new(source, LicenseCandidateKind.License, default, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized, evidence);
@@ -110,7 +151,7 @@ public sealed class UnidentifiedLicenseDocumentTests
         await Assert.That(verbose.ExitCode).IsEqualTo(0);
         await Assert.That(Row(Section(verbose.Stdout), "hidden")).IsEqualTo("hidden|1.0.0|MIT|COPYING, LICENSE|pkg:npm/parent@1.0.0 > pkg:npm/hidden@1.0.0");
         await Assert.That(markdown.ExitCode).IsEqualTo(0);
-        await Assert.That(markdown.Stdout).Contains("| Resolved beside an unidentified license document | 1 |");
+        await Assert.That(markdown.Stdout).Contains("| With an unidentified license document | 1 |");
         await Assert.That(Section(markdown.Stdout)).Contains("| hidden | 1.0.0 | MIT | COPYING, LICENSE |");
     }
 
@@ -122,8 +163,9 @@ public sealed class UnidentifiedLicenseDocumentTests
         var result = await CheckAsync(project, "--verbose");
 
         await Assert.That(result.ExitCode).IsEqualTo(2).Because(result.Stderr);
-        await Assert.That(result.Stdout).Contains(CountPrefix + "1 component.");
+        await Assert.That(result.Stdout).Contains(CountPrefix + "2 components.");
         await Assert.That(TryRow(Section(result.Stdout), "hidden")).IsNotNull();
+        await Assert.That(Row(Section(result.Stdout), "unresolved")).IsEqualTo("unresolved|1.0.0|-|LICENSE|-");
     }
 
     [Test]

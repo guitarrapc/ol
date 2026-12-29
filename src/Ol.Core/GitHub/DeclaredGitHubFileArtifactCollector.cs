@@ -247,16 +247,24 @@ public sealed class DeclaredGitHubFileArtifactCollector
             if (component.GetCandidate(candidateIndex).Evidence.PackageArtifact is not null) return false;
         }
 
+        return TryGetDeclaredUrl(component, out _, out target);
+    }
+
+    /// <summary>Finds the declared URL this collector follows for a component: the first one that names a GitHub file.</summary>
+    private static bool TryGetDeclaredUrl(in ScanComponent component, out string declaredUrl, out DeclaredGitHubFileTarget target)
+    {
         for (var candidateIndex = 0; candidateIndex < component.CandidateCount; candidateIndex++)
         {
             if (component.GetCandidate(candidateIndex).Evidence.DeclaredReference is { Kind: DeclaredLicenseReferenceKind.Location } reference
-                && CouldBeGitHubFileUrl(reference.Value.Span)
-                && DeclaredGitHubFileTarget.TryCreate(reference.Value.ToString(), out target))
+                && CouldBeGitHubFileUrl(reference.Value.Span))
             {
-                return true;
+                declaredUrl = reference.Value.ToString();
+                if (DeclaredGitHubFileTarget.TryCreate(declaredUrl, out target)) return true;
             }
         }
 
+        declaredUrl = string.Empty;
+        target = default;
         return false;
     }
 
@@ -324,6 +332,9 @@ public sealed class DeclaredGitHubFileArtifactCollector
         in DeclaredGitHubFileResult result)
     {
         var artifact = component.Purl.IsEmpty ? component.SourceId.ToString() : component.Purl.ToString();
+        // The URL is kept as this component declared it. Several declared URLs can name places, and a
+        // report has to tell the one that was followed from the ones that were not.
+        TryGetDeclaredUrl(component, out var declaredUrl, out _);
         var evidence = new LicenseEvidence(
             LicenseEvidenceKind.PackageArtifact,
             PackageArtifact: new PackageArtifactEvidence(
@@ -331,7 +342,9 @@ public sealed class DeclaredGitHubFileArtifactCollector
                 target.Path,
                 result.ContentSha256,
                 result.LicenseId is null ? "spdx-template" : result.MatchKind.ToMatcherId(),
-                matcher.CorpusVersion));
+                matcher.CorpusVersion,
+                declaredUrl,
+                PackageArtifactOrigin.RepositoryFile));
         if (result.LicenseId is { } licenseId)
         {
             return LicenseCandidateFactory.Create(
@@ -349,7 +362,7 @@ public sealed class DeclaredGitHubFileArtifactCollector
             default,
             LicenseStatus.Unknown,
             false,
-            LicenseCandidateWarnings.SourceLicenseNotDetected,
+            LicenseCandidateWarnings.SourceLicenseNotRecognized,
             evidence);
     }
 

@@ -35,6 +35,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
             await Assert.That(candidate.Source).IsEqualTo(LicenseCandidateSource.PackageArtifact);
             await Assert.That(candidate.Evidence.PackageArtifact!.Artifact).IsEqualTo("pkg:nuget/System.Buffers@4.5.1");
             await Assert.That(candidate.Evidence.PackageArtifact.Path).IsEqualTo("LICENSE.TXT");
+            await Assert.That(candidate.Evidence.PackageArtifact.Origin).IsEqualTo(PackageArtifactOrigin.Package);
             await Assert.That(candidate.Evidence.PackageArtifact.CorpusVersion).IsEqualTo("test-corpus");
         }
         finally
@@ -54,7 +55,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
             await File.WriteAllTextAsync(Path.Combine(packageDirectory, "legal", "terms.md"), "MIT License", Encoding.UTF8);
             await File.WriteAllTextAsync(
                 Path.Combine(packageDirectory, "system.buffers.nuspec"),
-                """<package><metadata><license type="file">legal/terms.md</license></metadata></package>""",
+                """<package><metadata><license type="file">./legal/terms.md</license></metadata></package>""",
                 Encoding.UTF8);
             var (spdx, matcher, components) = CreateCollectionInputs();
 
@@ -62,6 +63,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
 
             var evidence = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1).Evidence.PackageArtifact!;
             await Assert.That(evidence.Path).IsEqualTo("legal/terms.md");
+            await Assert.That(evidence.DeclaredPath).IsEqualTo("./legal/terms.md");
             await Assert.That(result.Summary.DocumentCount).IsEqualTo(1);
         }
         finally
@@ -84,7 +86,7 @@ public sealed class NuGetRestoreArtifactCollectorTests
 
             var candidate = result.Components[0].GetCandidate(result.Components[0].CandidateCount - 1);
             await Assert.That(candidate.Status).IsEqualTo(LicenseStatus.Unknown);
-            await Assert.That(candidate.Warnings).IsEqualTo(LicenseCandidateWarnings.SourceLicenseNotDetected);
+            await Assert.That(candidate.Warnings).IsEqualTo(LicenseCandidateWarnings.SourceLicenseNotRecognized);
             await Assert.That(candidate.Evidence.PackageArtifact!.ContentSha256).Length().IsEqualTo(64);
             await Assert.That(result.Summary.MatchedCount).IsEqualTo(0);
         }

@@ -90,21 +90,89 @@ internal static class UnresolvedMechanism
         // failures it replaces were not — collection invented a repository outcome for it, and
         // --no-external-evidence left it with nothing said at all.
         var evidence = new Evidence { NoPurl = component.Purl.IsEmpty };
+        var documents = FindReadDocuments(component);
         for (var i = 0; i < component.CandidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
             evidence.Warnings |= candidate.Warnings;
             switch (candidate.Evidence.DeclaredReference?.Kind)
             {
-                case DeclaredLicenseReferenceKind.ArtifactPath: evidence.DeclaredFile = true; break;
+                case DeclaredLicenseReferenceKind.ArtifactPath: evidence.DeclaredFile = evidence.DeclaredFile || !WasRead(component, documents, candidate.Evidence.DeclaredReference!); break;
                 case DeclaredLicenseReferenceKind.InlineText: evidence.DeclaredText = true; break;
-                case DeclaredLicenseReferenceKind.Location: evidence.DeclaredLocation = true; break;
+                case DeclaredLicenseReferenceKind.Location: evidence.DeclaredLocation = evidence.DeclaredLocation || !WasRead(component, documents, candidate.Evidence.DeclaredReference!); break;
             }
 
             evidence.FamilyClassifier |= candidate.Status == LicenseStatus.Ambiguous && PyPiLicenseClassifier.IsNotSpecific(candidate.Raw.Span);
         }
 
         return evidence;
+    }
+
+    /// <summary>Reports whether a declared file or URL is a document this scan read.</summary>
+    /// <remarks>
+    /// A publisher often declares the very document a collector then reads. Calling it "not collected"
+    /// would send the reader to fetch what the scan already has, so the declared-file and
+    /// declared-location mechanisms are left to declarations that were not read, and the outcome of the
+    /// read explains the rest.
+    /// <para>
+    /// A path names a document only together with what it is relative to, so each read document is
+    /// compared by exactly one name. A repository file is never the package's file, whatever its path:
+    /// it answers only the declared URL that was followed to it. A package document the collector reached
+    /// by following a declaration is known by that declaration, because the file can be installed
+    /// somewhere else: pip keeps a declared <c>LICENSE.txt</c> under <c>licenses/</c>, where its
+    /// installed path spells a different declaration. Only a document found by its conventional name is
+    /// known by its installed path. A leading <c>./</c> names the same file and is the one spelling of a
+    /// path set aside; a URL is compared exactly.
+    /// </para>
+    /// </remarks>
+    private static bool WasRead(in ScanComponent component, ReadDocuments documents, DeclaredLicenseReference declared)
+    {
+        string? value = null;
+        for (var i = documents.First; i < documents.End; i++)
+        {
+            if (component.GetCandidate(i).Evidence.PackageArtifact is not { } document) continue;
+            value ??= declared.Value.ToString();
+            if (declared.Kind == DeclaredLicenseReferenceKind.Location)
+            {
+                if (document.Origin == PackageArtifactOrigin.RepositoryFile && document.DeclaredPath.Length != 0 && string.Equals(value, document.DeclaredPath, StringComparison.Ordinal)) return true;
+            }
+            else if (document.Origin == PackageArtifactOrigin.Package
+                && IsSameRelativePath(value, document.DeclaredPath.Length != 0 ? document.DeclaredPath : document.Path))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The span of candidates that holds every document the scan read; empty when it read none.</summary>
+    private readonly record struct ReadDocuments(int First, int End);
+
+    /// <summary>Finds the read documents once per component.</summary>
+    /// <remarks>
+    /// Each declaration is compared with the read documents. Looking for them again per declaration made
+    /// a component with many declarations quadratic, including one for which nothing was read at all.
+    /// </remarks>
+    private static ReadDocuments FindReadDocuments(in ScanComponent component)
+    {
+        var first = 0;
+        var end = 0;
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            if (component.GetCandidate(i).Evidence.PackageArtifact is null) continue;
+            if (end == 0) first = i;
+            end = i + 1;
+        }
+
+        return new ReadDocuments(first, end);
+    }
+
+    private static bool IsSameRelativePath(ReadOnlySpan<char> left, ReadOnlySpan<char> right)
+    {
+        while (left.StartsWith("./")) left = left[2..];
+        while (right.StartsWith("./")) right = right[2..];
+        return !right.IsEmpty && left.SequenceEqual(right);
     }
 
     /// <summary>Ranks the mechanisms from the most specific and actionable to the most general.</summary>
@@ -158,51 +226,71 @@ internal static class UnresolvedMechanism
         public readonly bool Has(LicenseCandidateWarnings warning) => (Warnings & warning) != 0;
     }
 
-    /// <summary>Returns the location Ol observed for this reason, or an empty value.</summary>
+    /// <summary>Returns the location that goes with this reason, or an empty value.</summary>
     /// <remarks>
-    /// Only the two mechanisms whose whole point is an unread document supply one: a repository license
-    /// file GitHub could not identify, and a repository URL Ol cannot collect from. It is tied to the
-    /// selected reason rather than to any candidate, because a homepage printed beside an unread license
-    /// file would read as the place that file can be found. Ol never constructs a URL evidence did not
-    /// supply, so a package whose license text is inside its own artifact shows no reference.
+    /// The reference is looked up from the reason, in this order:
+    /// <list type="bullet">
+    /// <item><c>license_not_recognized</c>: the license URL of a repository license file GitHub could not
+    /// identify; else, for a document Ol read and could not identify, the declared URL that was followed
+    /// to a repository file or the path inside the package; else empty.</item>
+    /// <item><c>unsupported_source_repository</c>: the repository value Ol cannot collect from; else empty.</item>
+    /// <item>Any other reason: a declared file the scan did not read; else a declared URL it did not read;
+    /// else empty. Embedded text has an empty value and is skipped.</item>
+    /// </list>
+    /// When several candidates qualify equally, the first one is used, so the order of candidates can
+    /// decide between two unread URLs. Ol does not construct a URL that evidence did not supply.
     /// </remarks>
     internal static string GetReference(in ScanComponent component, UnresolvedMechanismKind reason)
     {
-        // A location the publisher declared outranks anything Ol inferred, because it is the place the
-        // publisher said the license is rather than a place Ol happened to look. Embedded text names no
-        // place at all and is retained with an empty value by design, so it is skipped rather than
-        // returned: reporting it would print a blank reference and hide the one a later source states.
-        for (var i = 0; i < component.CandidateCount; i++)
+        if (reason == UnresolvedMechanismKind.LicenseNotRecognized)
         {
-            if (component.GetCandidate(i).Evidence.DeclaredReference is { Value.IsEmpty: false } declared)
+            // A repository URL can be opened as it stands, so it is preferred over a path.
+            for (var i = 0; i < component.CandidateCount; i++)
             {
-                return declared.Value.ToString();
-            }
-        }
-
-        var recognized = reason == UnresolvedMechanismKind.LicenseNotRecognized;
-        if (!recognized && reason != UnresolvedMechanismKind.UnsupportedSourceRepository)
-        {
-            return string.Empty;
-        }
-
-        for (var i = 0; i < component.CandidateCount; i++)
-        {
-            var candidate = component.GetCandidate(i);
-            if (recognized)
-            {
+                var candidate = component.GetCandidate(i);
                 if ((candidate.Warnings & LicenseCandidateWarnings.SourceLicenseNotRecognized) != 0
                     && candidate.Evidence.SourceRepository is { LicenseUrl.Length: > 0 } evidence)
                 {
                     return evidence.LicenseUrl;
                 }
             }
-            else if ((candidate.Warnings & LicenseCandidateWarnings.UnsupportedSourceRepository) != 0 && !candidate.Raw.IsEmpty)
+
+            for (var i = 0; i < component.CandidateCount; i++)
             {
-                return candidate.Raw.ToString();
+                var candidate = component.GetCandidate(i);
+                if (UnidentifiedLicenseDocuments.GetPath(candidate) is not { } path) continue;
+                var document = candidate.Evidence.PackageArtifact!;
+                return document.Origin == PackageArtifactOrigin.RepositoryFile && document.DeclaredPath.Length != 0 ? document.DeclaredPath : path;
             }
+
+            // The reason is about a document no evidence locates. GitHub can report a license file
+            // without its URL. A place another source declared is not that document.
+            return string.Empty;
         }
 
-        return string.Empty;
+        if (reason == UnresolvedMechanismKind.UnsupportedSourceRepository)
+        {
+            for (var i = 0; i < component.CandidateCount; i++)
+            {
+                var candidate = component.GetCandidate(i);
+                if ((candidate.Warnings & LicenseCandidateWarnings.UnsupportedSourceRepository) != 0 && !candidate.Raw.IsEmpty) return candidate.Raw.ToString();
+            }
+
+            return string.Empty;
+        }
+
+        // Embedded text names no place at all and is retained with an empty value by design, so it is
+        // skipped rather than returned: reporting it would print a blank reference.
+        var documents = FindReadDocuments(component);
+        var best = -1;
+        var bestRank = 0;
+        for (var i = 0; i < component.CandidateCount && bestRank < 2; i++)
+        {
+            if (component.GetCandidate(i).Evidence.DeclaredReference is not { Value.IsEmpty: false } declared) continue;
+            var rank = declared.Kind == DeclaredLicenseReferenceKind.ArtifactPath ? 2 : 1;
+            if (rank > bestRank && !WasRead(component, documents, declared)) (best, bestRank) = (i, rank);
+        }
+
+        return best >= 0 ? component.GetCandidate(best).Evidence.DeclaredReference!.Value.ToString() : string.Empty;
     }
 }

@@ -92,13 +92,15 @@ In Markdown output, read the `Violations` summary first. It groups violations by
 |---|---|---|
 | `declared_license_location_not_collected` | The publisher named a URL ol does not fetch. | Open the `Reference` URL. Legacy NuGet `licenseUrl` values often lead to no license at all; then the component is inherently unresolved. |
 | `declared_license_file_not_collected` | A license file ships inside the package. | Open that path in the published package. |
-| `license_not_recognized` | A repository license file exists that GitHub could not classify. | Open the `Reference` URL. |
+| `license_not_recognized` | A license file exists that GitHub or ol could not classify. | Open the `Reference`: a URL, or a path inside the published package. |
 | `license_not_detected` | The repository was read and holds no license file. | Ask the publisher, or accept it as unresolved. |
 | `external_evidence_not_collected` | Collection was never attempted for this component. | Expected under `--no-external-evidence` or `--skip-evidence-packages`; rerun with collection before concluding anything. |
 | `package_metadata_not_found` | The registry said the package is not published there. | Expected for private-feed packages. |
 | `package_metadata_no_purl` | The component carries no package identity, so nothing can ever be asked. | A generator problem, not a collection problem. Fix the generator's scope or cataloger selection. |
 | `unsupported_package_metadata`, `package_metadata_unversioned_purl` | ol has no provider for that ecosystem, or the purl names no single version. | Fix the input, or accept the limitation. |
 | `-` on a `license is not allowed` row | The license resolved; policy rejected it. | Allow-list decision, never a baseline one. |
+
+A component can ship a license text ol could not identify, and still pass on its declared license. `check` counts these as `With an unidentified license document`; `--verbose` and the scan report's `Unidentified license documents` section list them. The result does not change, because ol cannot tell whether such a document restates the declared license or holds a different one. Open the document when it is new or the package matters.
 
 `--allow-dev-licenses` relaxes only components a resolver proved development-only. An input that determines no usage — an SBOM, Yarn, NuGet, Go, pip, Bundler — abstains rather than cancelling that proof, but a component no input classified stays unknown and is never relaxed.
 

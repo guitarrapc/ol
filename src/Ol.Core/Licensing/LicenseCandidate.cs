@@ -343,6 +343,11 @@ public sealed record SourceRepositoryEvidence(
 /// <param name="Artifact">The logical versioned artifact identity, normally a purl.</param>
 /// <param name="Path">The logical path inside the artifact, never an absolute local path.</param>
 /// <param name="ContentSha256">The lowercase SHA-256 of the exact document bytes.</param>
+/// <param name="DeclaredPath">
+/// The publisher's declaration the collector followed to this document, exactly as written, or empty when
+/// the document was found by its conventional name. It can differ from <paramref name="Path"/>, which is
+/// where the file sits in the installed package.
+/// </param>
 /// <param name="Matcher">The stable matcher identifier.</param>
 /// <param name="CorpusVersion">The version of the SPDX template corpus used to classify the document.</param>
 public sealed record PackageArtifactEvidence(
@@ -350,7 +355,8 @@ public sealed record PackageArtifactEvidence(
     string Path,
     string ContentSha256,
     string Matcher,
-    string CorpusVersion)
+    string CorpusVersion,
+    string DeclaredPath = "")
 {
     /// <summary>Creates provenance while hashing the exact document bytes once at the I/O boundary.</summary>
     /// <remarks>
@@ -358,7 +364,7 @@ public sealed record PackageArtifactEvidence(
     /// reviewer knows whether to look for a reproduced license text or for a declared license URL. A
     /// document that resolved nothing keeps the template matcher, because that is what was attempted.
     /// </remarks>
-    public static PackageArtifactEvidence Create(string artifact, string path, ReadOnlySpan<byte> content, string corpusVersion, string matcherId = "spdx-template")
+    public static PackageArtifactEvidence Create(string artifact, string path, ReadOnlySpan<byte> content, string corpusVersion, string matcherId = "spdx-template", string declaredPath = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(artifact);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -366,6 +372,6 @@ public sealed record PackageArtifactEvidence(
         ArgumentException.ThrowIfNullOrWhiteSpace(matcherId);
         Span<byte> hash = stackalloc byte[32];
         System.Security.Cryptography.SHA256.HashData(content, hash);
-        return new PackageArtifactEvidence(artifact, path, Convert.ToHexStringLower(hash), matcherId, corpusVersion);
+        return new PackageArtifactEvidence(artifact, path, Convert.ToHexStringLower(hash), matcherId, corpusVersion, declaredPath);
     }
 }

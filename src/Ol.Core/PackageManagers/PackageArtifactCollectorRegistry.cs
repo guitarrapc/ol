@@ -133,11 +133,11 @@ internal static class PackageArtifactDocumentCollector
         SpdxLicenseIndex spdxLicenseIndex)
     {
         if (relativePathUtf8.IsEmpty) return default;
-        var relativePath = System.Text.Encoding.UTF8.GetString(relativePathUtf8);
-        if (!string.IsNullOrEmpty(pathPrefix)) relativePath = Path.Combine(pathPrefix, relativePath);
+        var declaredPath = System.Text.Encoding.UTF8.GetString(relativePathUtf8);
+        var relativePath = string.IsNullOrEmpty(pathPrefix) ? declaredPath : Path.Combine(pathPrefix, declaredPath);
         var path = TryResolveContainedFile(packageDirectory, relativePath);
         if (path is null) return new PackageArtifactCollectionSummary(1, 0, 0);
-        return TryCollectFile(packageDirectory, path, components, componentIndex, matcher, spdxLicenseIndex, out var matched)
+        return TryCollectFile(packageDirectory, path, components, componentIndex, matcher, spdxLicenseIndex, out var matched, declaredPath)
             ? new PackageArtifactCollectionSummary(1, 1, matched ? 1 : 0)
             : new PackageArtifactCollectionSummary(1, 0, 0);
     }
@@ -166,7 +166,8 @@ internal static class PackageArtifactDocumentCollector
         int componentIndex,
         SpdxLicenseTextMatcher matcher,
         SpdxLicenseIndex spdxLicenseIndex,
-        out bool matched)
+        out bool matched,
+        string declaredPath = "")
     {
         matched = false;
         if (!TryReadBounded(licensePath, matcher.MaximumTextBytes, out var content, out var length)) return false;
@@ -180,7 +181,7 @@ internal static class PackageArtifactDocumentCollector
             matched = matcher.TryIdentify(SkipUtf8Bom(bytes), out var licenseId, out var matchKind);
             var evidence = new LicenseEvidence(
                 LicenseEvidenceKind.PackageArtifact,
-                PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, matched ? matchKind.ToMatcherId() : "spdx-template"));
+                PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, matched ? matchKind.ToMatcherId() : "spdx-template", declaredPath));
             LicenseCandidate candidate;
             if (matched)
             {

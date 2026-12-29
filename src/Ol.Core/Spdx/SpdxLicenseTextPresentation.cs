@@ -15,10 +15,10 @@ internal static class SpdxLicenseTextPresentation
     private static readonly SearchValues<char> MarkCharacters = SearchValues.Create("-=_~*#\u2010\u2011\u2012\u2013\u2014\u2015\u2212");
 
     /// <summary>Erases the marks of a complete folded document.</summary>
-    public static void EraseDocumentMarks(Span<char> foldedText)
+    public static void EraseDocumentMarks(Span<char> foldedText, bool strict)
     {
         EraseCommentIndicators(foldedText);
-        for (var position = 0; TryFindMark(foldedText, ref position, out var length); position += length)
+        for (var position = 0; TryFindMark(foldedText, strict, ref position, out var length); position += length)
         {
             foldedText.Slice(position, length).Fill(' ');
         }
@@ -26,22 +26,22 @@ internal static class SpdxLicenseTextPresentation
 
     /// <summary>Erases the marks of one literal part of a template.</summary>
     /// <returns>The literal itself when it holds no mark, and otherwise a copy of the same length.</returns>
-    public static ReadOnlySpan<char> EraseTemplateMarks(ReadOnlySpan<char> literal)
+    public static ReadOnlySpan<char> EraseTemplateMarks(ReadOnlySpan<char> literal, bool strict)
     {
         var position = 0;
-        if (!TryFindMark(literal, ref position, out var length)) return literal;
+        if (!TryFindMark(literal, strict, ref position, out var length)) return literal;
         var erased = literal.ToArray();
         do
         {
             erased.AsSpan(position, length).Fill(' ');
             position += length;
         }
-        while (TryFindMark(literal, ref position, out length));
+        while (TryFindMark(literal, strict, ref position, out length));
         return erased;
     }
 
     /// <summary>Finds the next run of one repeated character that is a mark.</summary>
-    private static bool TryFindMark(ReadOnlySpan<char> text, ref int position, out int length)
+    private static bool TryFindMark(ReadOnlySpan<char> text, bool strict, ref int position, out int length)
     {
         while (position < text.Length)
         {
@@ -52,7 +52,7 @@ internal static class SpdxLicenseTextPresentation
             var end = position + 1;
             while (end < text.Length && SpdxLicenseTemplateProgram.Fold(text[end]) == value) end++;
             length = end - position;
-            if (length >= 3 || IsMarkdownMark(text, position, end)) return true;
+            if (length >= 3 || (!strict && IsMarkdownMark(text, position, end))) return true;
             position = end;
         }
 
@@ -63,7 +63,7 @@ internal static class SpdxLicenseTextPresentation
     /// <summary>Tests whether a run of one or two characters is a Markdown heading mark or bold mark.</summary>
     /// <remarks>
     /// The SPDX matching guidelines tell a matcher to ignore a character repeated three or more times, and
-    /// do not mention these two. Ignoring them is this project's decision, and nothing else depends on it.
+    /// do not mention these two. Ignoring them is this project's decision, which strict matching does not apply.
     /// SPDX's own tools-java also skips <c>#</c>, <c>##</c> and <c>**</c> when they stand alone as a token.
     /// </remarks>
     private static bool IsMarkdownMark(ReadOnlySpan<char> text, int start, int end) => text[start] switch

@@ -73,6 +73,26 @@ public sealed class SharedLicenseTextTests
         await Assert.That(licenseIds).IsEqualTo("A; B");
     }
 
+    [Test]
+    // The guidelines allow the text as written, or no template of it does.
+    [Arguments("A", "B", "intro shared text", true)]
+    [Arguments("A", "B", "intro shared **text**", false)]
+    // One of the two templates refuses the bold word, so strict matching cannot tell the whole list and names no part of it.
+    [Arguments("A", "B", "**intro** shared text", false)]
+    // For a GNU text one template is enough, because it stands for both grants.
+    [Arguments("text-only", "text-or-later", "**intro** shared text", true)]
+    [Arguments("text-only", "text-or-later", "intro shared **text**", false)]
+    public async Task Identify_SharedTextUnderStrictMatching_NamesTheSameLicensesOrNothing(string first, string second, string document, bool expected)
+    {
+        SpdxLicenseTextTemplate[] templates = [new(first, "<<var;name=\"front\";original=\"\";match=\".*\">>shared text"), new(second, "<<beginOptional>>intro <<endOptional>>shared text")];
+        var text = Encoding.UTF8.GetBytes(document);
+
+        await Assert.That(new SpdxLicenseTextMatcher("test", templates).TryIdentify(text, out var licenseIds, out _)).IsTrue();
+        await Assert.That(licenseIds).IsEqualTo($"{first}; {second}");
+        await Assert.That(new SpdxLicenseTextMatcher("test", templates, strict: true).TryIdentify(text, out var strictIds, out _)).IsEqualTo(expected);
+        await Assert.That(strictIds).IsEqualTo(expected ? licenseIds : "");
+    }
+
     // The declaration and the text.
 
     [Test]

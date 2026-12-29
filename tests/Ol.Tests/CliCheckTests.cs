@@ -537,6 +537,79 @@ public sealed class CliCheckTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
+    public async Task Scan_StrictOption_IsRecordedInTheReportAndTheSummary(bool strict)
+    {
+        var root = FindRepositoryRoot();
+        var inputPath = await WriteCycloneDxAsync("MIT");
+        try
+        {
+            string[] arguments = ["scan", "--input", inputPath, "--no-external-evidence", "--format", "Json"];
+            var result = await RunOlAsync(root, strict ? [.. arguments, "--strict"] : arguments);
+
+            await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Stderr);
+            var spdx = JsonNode.Parse(result.Stdout)!["metadata"]!["spdx"]!;
+            await Assert.That(spdx["strictTextMatching"]!.GetValue<bool>()).IsEqualTo(strict);
+            await Assert.That(result.Stderr.Contains("; strict license text matching", StringComparison.Ordinal)).IsEqualTo(strict);
+        }
+        finally
+        {
+            File.Delete(inputPath);
+        }
+    }
+
+    /// <summary>One cached document is read by the mode of each run, whichever mode read it before.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Scan_StrictAndDefaultRunsSharingACache_NeverReuseTheAnswerOfTheOtherMode(bool userSpdxData)
+    {
+        var root = FindRepositoryRoot();
+        var directory = Path.Combine(Path.GetTempPath(), $"ol-strict-cache-{Guid.NewGuid():N}");
+        var cacheRoot = Path.Combine(directory, "cache");
+        var spdxRoot = Path.Combine(directory, "spdx");
+        var inputPath = Path.Combine(directory, "bom.json");
+        const string location = "https://github.com/example/example/blob/main/LICENSE";
+        const string terms = "Everyone may use the example.";
+        Directory.CreateDirectory(spdxRoot);
+        await File.WriteAllTextAsync(Path.Combine(spdxRoot, "licenses.json"), """{ "licenseListVersion": "test", "licenses": [ { "licenseId": "MIT" } ] }""");
+        await File.WriteAllTextAsync(Path.Combine(spdxRoot, "exceptions.json"), """{ "exceptions": [] }""");
+        await File.WriteAllBytesAsync(Path.Combine(spdxRoot, Ol.Core.Spdx.SpdxLicenseTextCorpus.FileName), Ol.Core.Spdx.SpdxLicenseTextCorpus.Create("test", [new("MIT", terms)]));
+        await File.WriteAllTextAsync(inputPath, $$"""
+            {
+              "bomFormat": "CycloneDX", "specVersion": "1.6",
+              "components": [ { "bom-ref": "example", "type": "library", "name": "Example", "version": "1.0.0", "purl": "pkg:generic/Example@1.0.0",
+                "licenses": [ { "license": { "name": "See URL", "url": "{{location}}" } } ] } ]
+            }
+            """, Encoding.UTF8);
+        var document = userSpdxData ? terms : ScanExecutionArtifactTests.MitLicense;
+        Ol.Core.GitHub.DeclaredGitHubFileTarget.TryCreate(location, out var target);
+        new Ol.Core.GitHub.DeclaredGitHubFileCache(Path.Combine(cacheRoot, "github-file")).Write(target, System.Net.HttpStatusCode.OK, Encoding.UTF8.GetBytes(document.TrimEnd('.')));
+        try
+        {
+            string[] arguments = ["scan", "--input", inputPath, "--cache-dir", cacheRoot, "--format", "Json"];
+            if (userSpdxData) arguments = [.. arguments, "--spdx-data", spdxRoot];
+            // Every order of two consecutive runs: default to strict, strict to strict, strict to default, default to default.
+            foreach (var strict in (bool[])[false, true, true, false, false])
+            {
+                var result = await RunOlAsync(root, strict ? [.. arguments, "--strict"] : arguments);
+
+                await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Stderr);
+                var report = JsonNode.Parse(result.Stdout)!;
+                await Assert.That(report["metadata"]!["spdx"]!["strictTextMatching"]!.GetValue<bool>()).IsEqualTo(strict);
+                await Assert.That(report["metadata"]!["declaredGitHubFiles"]!["cacheHitCount"]!.GetValue<int>()).IsEqualTo(1);
+                await Assert.That(report["metadata"]!["declaredGitHubFiles"]!["matchedCount"]!.GetValue<int>()).IsEqualTo(strict ? 0 : 1);
+                await Assert.That(report["components"]![0]!["status"]!.GetValue<string>() == "matched").IsEqualTo(!strict);
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
     public async Task Check_WithMarkdownFormat_PreservesExcludedInputScope(bool recordsDetectedPaths)
     {
         var root = FindRepositoryRoot();

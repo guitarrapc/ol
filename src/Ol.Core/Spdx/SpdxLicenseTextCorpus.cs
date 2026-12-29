@@ -258,7 +258,8 @@ public static class SpdxLicenseTextCorpus
     internal static SpdxLicenseTextMatcher LoadMatcher(
         Stream corpus,
         SpdxLicenseIndex licenseIndex,
-        int maximumTextBytes = SpdxLicenseTextMatcher.DefaultMaximumTextBytes)
+        int maximumTextBytes = SpdxLicenseTextMatcher.DefaultMaximumTextBytes,
+        bool strict = false)
     {
         ArgumentNullException.ThrowIfNull(corpus);
         ArgumentNullException.ThrowIfNull(licenseIndex);
@@ -283,7 +284,7 @@ public static class SpdxLicenseTextCorpus
             var templateBytes = MeasureTemplateBytes(corpus);
             corpus.Position = start;
             var data = LoadUtf8(corpus, licenseIndex, templateBytes);
-            return new SpdxLicenseTextMatcher(data, maximumTextBytes, licenseIndex);
+            return new SpdxLicenseTextMatcher(data, maximumTextBytes, licenseIndex, strict);
         }
         finally
         {

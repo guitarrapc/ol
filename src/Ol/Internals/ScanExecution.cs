@@ -41,7 +41,7 @@ internal static class ScanExecution
         int retry,
         out ScanPreparation preparation,
         out string error)
-        => TryPrepare(input, inputFormat, excludedInputPaths: null, spdxData, cacheDir, noExternalEvidence, null, concurrency, retry, out preparation, out error);
+        => TryPrepare(input, inputFormat, excludedInputPaths: null, spdxData, cacheDir, noExternalEvidence, null, concurrency, retry, strict: false, out preparation, out error);
 
     public static bool TryPrepare(
         string[]? input,
@@ -54,7 +54,7 @@ internal static class ScanExecution
         int retry,
         out ScanPreparation preparation,
         out string error)
-        => TryPrepare(input, inputFormat, excludedInputPaths: null, spdxData, cacheDir, noExternalEvidence, skipEvidencePackages, concurrency, retry, out preparation, out error);
+        => TryPrepare(input, inputFormat, excludedInputPaths: null, spdxData, cacheDir, noExternalEvidence, skipEvidencePackages, concurrency, retry, strict: false, out preparation, out error);
 
     public static bool TryPrepare(
         string[]? input,
@@ -66,6 +66,7 @@ internal static class ScanExecution
         string[]? skipEvidencePackages,
         int concurrency,
         int retry,
+        bool strict,
         out ScanPreparation preparation,
         out string error)
     {
@@ -124,7 +125,7 @@ internal static class ScanExecution
             return false;
         }
 
-        if (!TryResolveSpdx(spdxData, out var spdx, out error))
+        if (!TryResolveSpdx(spdxData, strict, out var spdx, out error))
         {
             preparation = default;
             return false;
@@ -138,10 +139,13 @@ internal static class ScanExecution
     /// <summary>Resolves active SPDX data without preparing an evidence pipeline.</summary>
     /// <remarks>Evaluating a persisted report still needs SPDX data to normalize the allow-list, but must not touch inputs or caches.</remarks>
     public static bool TryResolveSpdx(string? spdxData, out SpdxData spdx, out string error)
+        => TryResolveSpdx(spdxData, strict: false, out spdx, out error);
+
+    private static bool TryResolveSpdx(string? spdxData, bool strict, out SpdxData spdx, out string error)
     {
         try
         {
-            spdx = SpdxData.Load(spdxData);
+            spdx = SpdxData.Load(spdxData, strict);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException or KeyNotFoundException)
         {

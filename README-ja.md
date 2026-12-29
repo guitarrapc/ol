@@ -229,6 +229,7 @@ Options:
   --skip-evidence-packages <string?>    Comma-separated package URL prefixes whose external evidence is never collected. A prefix may stop at the ecosystem, as in pkg:github/. [Default: null]
   --concurrency <int>                   Maximum concurrent package metadata and source repository lookups. [Default: 0]
   --retry <int>                         Retry count for package registry and GitHub License API requests. [Default: 1]
+  --strict                              Match license texts only as the SPDX matching guidelines describe, without the further harmless differences Ol accepts.
 ```
 
 `scan`で生成したライセンス解析レポートのライセンスを評価するには`check`を使います。許可ライセンスに違反したパッケージがあるかを確認できます。

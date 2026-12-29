@@ -9,7 +9,7 @@ namespace Ol.Tests;
 
 public sealed class ScanExecutionArtifactTests
 {
-    private const string MitLicense = """
+    internal const string MitLicense = """
         MIT License
 
         Copyright (c) Example
@@ -72,6 +72,48 @@ public sealed class ScanExecutionArtifactTests
                 .Evidence.PackageArtifact!;
             await Assert.That(artifact.Path).IsEqualTo("LICENSE.TXT");
             await Assert.That(artifact.CorpusVersion).IsEqualTo(preparation.Spdx.LicenseListVersion);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Test]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    public async Task Execute_LicenseTextWithoutItsFinalPeriod_IsMatchedOnlyWithoutStrictMatching(bool strict, bool expected)
+    {
+        var root = CreateTemporaryRoot();
+        var packageRoot = Path.Combine(root, "packages");
+        var packageDirectory = Path.Combine(packageRoot, "system.buffers", "4.5.1");
+        Directory.CreateDirectory(packageDirectory);
+        await File.WriteAllTextAsync(Path.Combine(packageDirectory, "LICENSE.TXT"), MitLicense.TrimEnd('.'), Encoding.UTF8);
+        await File.WriteAllTextAsync(Path.Combine(root, "project.assets.json"), CreateAssets(packageRoot), Encoding.UTF8);
+
+        try
+        {
+            var prepared = ScanExecution.TryPrepare(
+                [root],
+                inputFormat: null,
+                excludedInputPaths: null,
+                spdxData: null,
+                cacheDir: Path.Combine(root, "cache"),
+                noExternalEvidence: false,
+                skipEvidencePackages: ["pkg:nuget/"],
+                concurrency: 1,
+                retry: 0,
+                strict,
+                out var preparation,
+                out var preparationError);
+
+            await Assert.That(prepared).IsTrue().Because(preparationError);
+            await Assert.That(preparation.Spdx.StrictTextMatching).IsEqualTo(strict);
+            var executed = ScanExecution.TryExecute(preparation, refresh: false, noExternalEvidence: false, includeHash: false, out var completed, out var executionError);
+
+            await Assert.That(executed).IsTrue().Because(executionError);
+            var component = completed.Result.Components.Single(static item => item.Purl.ToString() == "pkg:nuget/System.Buffers@4.5.1");
+            await Assert.That(component.License.ToString()).IsEqualTo(expected ? "MIT" : "");
         }
         finally
         {

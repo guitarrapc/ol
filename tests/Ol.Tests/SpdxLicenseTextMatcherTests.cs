@@ -1253,10 +1253,18 @@ public sealed class SpdxLicenseTextMatcherTests
         {
             var inner = Write("inner");
             var outer = Write("outer");
+            // Beside the variable in front of it, this word has one spelling only.
+            if (outer.StartsWith("non", StringComparison.Ordinal)) outer = "use " + outer;
             // The document holds both texts apart from each other, so the outer license never resolves alone.
-            var matcher = new SpdxLicenseTextMatcher("test",
-                [new("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>" + Divide(outer, out var outerDivided)), new("Inner", Divide(inner, out var innerDivided))]);
-            var document = Respell(inner, innerDivided) + " " + Respell(outer, outerDivided);
+            var outerTemplate = new SpdxLicenseTextTemplate("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>" + Divide(outer, out var outerDivided));
+            var innerTemplate = new SpdxLicenseTextTemplate("Inner", Divide(inner, out var innerDivided));
+            var matcher = new SpdxLicenseTextMatcher("test", [outerTemplate, innerTemplate]);
+            var innerText = Respell(inner, innerDivided);
+            var outerText = Respell(outer, outerDivided);
+            var document = innerText + " " + outerText;
+            // Without these the document could stay unresolved because it matches neither license.
+            if (!new SpdxLicenseTextMatcher("test", [outerTemplate]).TryMatch(Encoding.UTF8.GetBytes(document), out _)) wrong.Add($"outer does not match: {document}");
+            if (!new SpdxLicenseTextMatcher("test", [innerTemplate]).TryMatch(Encoding.UTF8.GetBytes(innerText), out _)) wrong.Add($"inner does not match: {innerText}");
             if (matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var licenseId)) wrong.Add($"{licenseId}: {document}");
             // The same emphasis is refused in every division of the apostrophe.
             var alone = new SpdxLicenseTextMatcher("test", [new("Example", Divide("the licensor's " + outer, out _))]);
@@ -1394,23 +1402,50 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     /// <summary>
-    /// A document that writes an equivalent word shorter than the template looks too short for the other license.
-    /// Any other character between the two makes up for it, whichever one it is.
+    /// A document that writes "&amp;" for the "and" of a template is two characters too short for the other license.
+    /// Two characters between the licenses make up for it, also when they are marks. Fewer do not, and a run of
+    /// three is erased as a separator line, so those documents show the limit of comparing lengths.
     /// </summary>
     [Test]
-    [Arguments(" -- ")]
-    [Arguments(" \"\" ")]
-    [Arguments(" * * ")]
-    [Arguments(" \u2013\u2013 ")]
-    [Arguments(" :: ")]
-    public async Task Match_ShorterEquivalentWordAfterASeparator_DoesNotHideAnotherLicense(string separator)
+    [Arguments(" -- ", "")]
+    [Arguments(" \"\" ", "")]
+    [Arguments(" * * ", "")]
+    [Arguments(" \u2013\u2013 ", "")]
+    [Arguments(" :: ", "")]
+    [Arguments(" - ", "Outer")]
+    [Arguments(" --- ", "Outer")]
+    public async Task Match_ShorterEquivalentWordAfterASeparator_HidesAnotherLicenseOnlyWithoutRoom(string separator, string expected)
     {
         SpdxLicenseTextTemplate[] templates = [new("Outer", "<<var;name=\"v\";original=\"\";match=\".+\">>No warranty of this and more"), new("Inner", "Commercial use forbidden")];
         foreach (var strict in (bool[])[false, true])
         {
             var matcher = new SpdxLicenseTextMatcher("test", templates, strict: strict);
 
-            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"Commercial use forbidden{separator}No warranty of this & more"), out var licenseId)).IsFalse().Because(licenseId);
+            matcher.TryMatch(Encoding.UTF8.GetBytes($"Commercial use forbidden{separator}No warranty of this & more"), out var licenseId);
+            await Assert.That(licenseId).IsEqualTo(expected);
+        }
+    }
+
+    /// <summary>
+    /// The text of X11 includes the text of MIT, and only the lengths tell that from an X11 text beside an MIT text.
+    /// Copyright notices long enough to be an MIT text therefore leave X11 unresolved, which is a known limit of
+    /// comparing lengths. The answer is then missing and not wrong.
+    /// </summary>
+    [Test]
+    [Arguments(0, "X11")]
+    [Arguments(593, "X11")]
+    [Arguments(594, "")]
+    [Arguments(2000, "")]
+    public async Task Match_X11WithALongCopyrightNotice_ResolvesUntilTheNoticeCouldBeMit(int noticeLength, string expected)
+    {
+        var notices = string.Concat(new string('x', noticeLength).Chunk(20).Select(static line => new string(line) + "\n"));
+        var text = RenderTemplate(ReadBundledTemplates().Single(static template => template.LicenseId == "X11").Template, keepOptional: true, static () => false);
+        var document = text.Insert(text.IndexOf("Copyright", StringComparison.Ordinal), notices);
+
+        foreach (var strict in (bool[])[false, true])
+        {
+            CreateBundledMatcher(strict).TryMatch(Encoding.UTF8.GetBytes(document), out var licenseId);
+            await Assert.That(licenseId).IsEqualTo(expected);
         }
     }
 

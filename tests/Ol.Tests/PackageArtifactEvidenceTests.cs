@@ -96,9 +96,10 @@ public sealed class PackageArtifactEvidenceTests
     /// has to survive the report for a read file not to be reported as not collected.
     /// </summary>
     [Test]
-    [Arguments("LICENSE.txt")]
-    [Arguments("")]
-    public async Task RenderJson_DeclaredPath_SurvivesTheReport(string declaredPath)
+    [Arguments("LICENSE.txt", PackageArtifactOrigin.Package)]
+    [Arguments("", PackageArtifactOrigin.Package)]
+    [Arguments("", PackageArtifactOrigin.RepositoryFile)]
+    public async Task RenderJson_DeclaredPath_SurvivesTheReport(string declaredPath, PackageArtifactOrigin origin)
     {
         var candidate = new LicenseCandidate(
             LicenseCandidateSource.PackageArtifact,
@@ -108,7 +109,7 @@ public sealed class PackageArtifactEvidenceTests
             LicenseStatus.Unknown,
             false,
             LicenseCandidateWarnings.SourceLicenseNotRecognized,
-            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:pypi/example@1.0.0", "licenses/LICENSE.txt", "text"u8, "3.28.0", declaredPath: declaredPath)));
+            new LicenseEvidence(LicenseEvidenceKind.PackageArtifact, PackageArtifact: PackageArtifactEvidence.Create("pkg:pypi/example@1.0.0", "licenses/LICENSE.txt", "text"u8, "3.28.0", declaredPath: declaredPath) with { Origin = origin }));
         var component = new ScanComponent(
             Utf8Slice.FromString("example"),
             Utf8Slice.FromString("1.0.0"),
@@ -144,5 +145,9 @@ public sealed class PackageArtifactEvidenceTests
         var restored = report.Components[0].GetCandidate(0).Evidence.PackageArtifact!;
         await Assert.That(restored.Path).IsEqualTo("licenses/LICENSE.txt");
         await Assert.That(restored.DeclaredPath).IsEqualTo(declaredPath);
+        // The origin is written only when the document did not come from the package, so earlier reports read the same.
+        await Assert.That(evidence.TryGetProperty("origin", out var writtenOrigin)).IsEqualTo(origin == PackageArtifactOrigin.RepositoryFile);
+        if (origin == PackageArtifactOrigin.RepositoryFile) await Assert.That(writtenOrigin.GetString()).IsEqualTo("repository-file");
+        await Assert.That(restored.Origin).IsEqualTo(origin);
     }
 }

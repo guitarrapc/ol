@@ -28,6 +28,7 @@ public sealed class DeclaredGitHubFileArtifactCollectorTests
         await Assert.That(candidate.Normalized.ToString()).IsEqualTo("MIT");
         await Assert.That(candidate.Evidence.PackageArtifact!.Artifact).IsEqualTo("pkg:nuget/System.Buffers@4.5.1");
         await Assert.That(candidate.Evidence.PackageArtifact.Path).IsEqualTo("LICENSE.TXT");
+        await Assert.That(candidate.Evidence.PackageArtifact.Origin).IsEqualTo(PackageArtifactOrigin.RepositoryFile);
         await Assert.That(candidate.Evidence.PackageArtifact.ContentSha256).Length().IsEqualTo(64);
         await Assert.That(candidate.Evidence.PackageArtifact.CorpusVersion).IsEqualTo("test-corpus");
     }

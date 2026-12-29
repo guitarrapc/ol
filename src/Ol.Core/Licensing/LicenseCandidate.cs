@@ -71,6 +71,20 @@ public enum LicenseCandidateSource : byte
     PackageArtifact,
 }
 
+/// <summary>Identifies where a license document attributed to a package was read from.</summary>
+/// <remarks>
+/// A repository file and a file inside the published package can share a relative path and still differ,
+/// so a path identifies a document only together with the place it is relative to.
+/// </remarks>
+public enum PackageArtifactOrigin : byte
+{
+    /// <summary>The installed or restored package on disk.</summary>
+    Package,
+
+    /// <summary>A file in a source repository that a declared URL named.</summary>
+    RepositoryFile,
+}
+
 /// <summary>Identifies the field type that produced a license candidate.</summary>
 public enum LicenseCandidateKind : byte
 {
@@ -343,6 +357,7 @@ public sealed record SourceRepositoryEvidence(
 /// the document was found by its conventional name. It can differ from <paramref name="Path"/>, which is
 /// where the file sits in the installed package.
 /// </param>
+/// <param name="Origin">Where the document was read from, which decides what <paramref name="Path"/> is relative to.</param>
 /// <param name="Matcher">The stable matcher identifier.</param>
 /// <param name="CorpusVersion">The version of the SPDX template corpus used to classify the document.</param>
 public sealed record PackageArtifactEvidence(
@@ -351,7 +366,8 @@ public sealed record PackageArtifactEvidence(
     string ContentSha256,
     string Matcher,
     string CorpusVersion,
-    string DeclaredPath = "")
+    string DeclaredPath = "",
+    PackageArtifactOrigin Origin = PackageArtifactOrigin.Package)
 {
     /// <summary>Creates provenance while hashing the exact document bytes once at the I/O boundary.</summary>
     /// <remarks>

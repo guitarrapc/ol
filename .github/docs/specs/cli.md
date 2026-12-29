@@ -135,7 +135,7 @@ A status alone does not tell a reviewer what to do next, and the mechanism that 
 
 A root component is omitted too. It is the subject of the scan rather than a dependency of it, and [policy evaluates all non-root components](#contract-policy-checks), so listing one asks a reviewer for work no check will ever require. It stays in the table, because the report must not stop saying what the input described. This also keeps the section free of the directory path a generator uses to name the root of a directory scan.
 
-Most reasons are the warning identifier the JSON report already uses, so one vocabulary describes both. Three are derived instead, one per [declared license reference](spdx.md#contract-declared-license-reference) kind, because an unread declaration is not a collection failure and no source records it as one:
+Most reasons are the warning identifier the JSON report already uses, so one vocabulary describes both. Three are derived instead, one per [declared license reference](spdx.md#contract-declared-license-reference) kind, because an unread declaration is not a collection failure and no source records it as one. A declared artifact path that names a document the scan did read from the package is not an unread declaration, and the outcome of that read explains the component instead:
 
 | Declared kind | `REASON` | What the reviewer does |
 |---|---|---|
@@ -161,9 +161,9 @@ The section is part of the primary result, so `--quiet` does not suppress it. Gr
 
 A component can resolve while a license document Ol read from its package identified nothing. Its row then reads exactly like one whose document agreed, so a package that declares `MIT` and ships the text of another license is invisible in it. `text` and `markdown` component views therefore end with an `Unidentified license documents` table containing `NAME VERSION LICENSE DOCUMENT PATH`. `DOCUMENT` is every such document's path inside the package, comma-separated, and `PATH` is the [dependency path](#contract-dependency-path). The section follows the unresolved section's rules: it is part of the primary result, a root is omitted, grouped views do not carry it, and it is omitted when it would be empty.
 
-It lists only `matched` components, because the unresolved section already names the document for the others. Every unidentified document is listed whatever its file name and whether or not another document in the same package was identified, because Ol cannot say what an unidentified document contains.
+It lists components of every status. The unresolved section names one mechanism per component, and that mechanism can be about something else — collection that was skipped, for example — so an unresolved component's document would otherwise appear nowhere; its `LICENSE` is `-`. Every unidentified document is listed whatever its file name and whether or not another document in the same package was identified, because Ol cannot say what an unidentified document contains.
 
-The section states a fact and changes no status. An unidentified document contradicts nothing, and most are ordinary wordings of the declared license: across three npm trees of 274, 564, and 1026 components, 21, 8, and 18 were listed. `check` states the same fact [without changing its result](#contract-check-unidentified-documents).
+The section states a fact and changes no status. An unidentified document contradicts nothing, and most are ordinary wordings of the declared license: across three npm trees of 274, 564, and 1026 components, 23, 8, and 18 were listed. `check` states the same fact [without changing its result](#contract-check-unidentified-documents).
 
 <a id="contract-output-formats"></a>
 <a id="contract-json-report"></a>
@@ -328,7 +328,7 @@ This exists because `check` is the projection a policy gate reads, and a status 
 
 <a id="contract-check-unidentified-documents"></a>
 
-When a `matched` component in policy scope carries a [license document Ol could not identify](#contract-unidentified-documents), `check` states how many do before its result: `Resolved beside an unidentified license document: 40 components.` The statement changes neither the violations nor the exit code, and is omitted at zero. Text output lists the components after the result only with `--verbose`, because a gate runs on every change and most of these documents are ordinary. Markdown output adds the count to its summary table and lists the components in a closed disclosure after `## Resolved license usage`. SARIF does not carry it, because it is not a violation.
+When a component in policy scope carries a [license document Ol could not identify](#contract-unidentified-documents), `check` states how many do before its result: `With an unidentified license document: 40 components.` The statement changes neither the violations nor the exit code, and is omitted at zero. Text output lists the components after the result only with `--verbose`, because a gate runs on every change and most of these documents are ordinary. Markdown output adds the count to its summary table and lists the components in a closed disclosure after `## Resolved license usage`. SARIF does not carry it, because it is not a violation.
 
 `--allow-dev-licenses` adds identifiers only for components proven development-only by resolver data persisted in the report. It uses the same identifier validation as `--allow-licenses`; a supplied empty value is invalid. Any runtime or usage-unknown occurrence keeps the component under the primary allow-list. Inputs without reliable development reachability therefore fail closed. When supplied, the count admitted by this policy is always printed.
 

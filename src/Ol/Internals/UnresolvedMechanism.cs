@@ -96,7 +96,7 @@ internal static class UnresolvedMechanism
             evidence.Warnings |= candidate.Warnings;
             switch (candidate.Evidence.DeclaredReference?.Kind)
             {
-                case DeclaredLicenseReferenceKind.ArtifactPath: evidence.DeclaredFile = true; break;
+                case DeclaredLicenseReferenceKind.ArtifactPath: evidence.DeclaredFile |= !WasRead(component, candidate.Evidence.DeclaredReference!.Value.Span); break;
                 case DeclaredLicenseReferenceKind.InlineText: evidence.DeclaredText = true; break;
                 case DeclaredLicenseReferenceKind.Location: evidence.DeclaredLocation = true; break;
             }
@@ -105,6 +105,26 @@ internal static class UnresolvedMechanism
         }
 
         return evidence;
+    }
+
+    /// <summary>Reports whether a declared license file is a document this scan read from the package.</summary>
+    /// <remarks>
+    /// A publisher often declares the very file a collector then reads. Calling that file "not collected"
+    /// would send the reader to fetch what the scan already has, so it leaves the declared-file mechanism
+    /// to files that were not read and lets the outcome of the read explain the rest.
+    /// </remarks>
+    private static bool WasRead(in ScanComponent component, ReadOnlySpan<byte> declaredPath)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            if (component.GetCandidate(i).Evidence.PackageArtifact is { } document
+                && System.Text.Ascii.EqualsIgnoreCase(document.Path, declaredPath))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Ranks the mechanisms from the most specific and actionable to the most general.</summary>

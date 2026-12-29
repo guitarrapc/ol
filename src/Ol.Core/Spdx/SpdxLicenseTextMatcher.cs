@@ -23,7 +23,7 @@ public enum SpdxLicenseTextMatchKind : byte
     /// <summary>The document declares one license by a URL the SPDX license list publishes for it.</summary>
     DeclaredUrl = 2,
 
-    /// <summary>The document reproduces a text that SPDX publishes for several licenses, so it is one of them.</summary>
+    /// <summary>The document reproduces a text that SPDX publishes for several licenses, and does not say which one applies.</summary>
     SharedTemplate = 3,
 }
 
@@ -43,7 +43,7 @@ public static class SpdxLicenseTextMatchKinds
 /// <remarks>
 /// Construction validates template rules and indexes required literal anchors. A candidate is
 /// compiled on first use, after the anchor index selects it, and one compiled program is kept. Runtime matching bounds both document
-/// bytes and match work, never elapsed time, and more than one matching identifier is never narrowed to one.
+/// bytes and match work, never elapsed time, and identifiers whose templates match equally well are not narrowed to one.
 /// </remarks>
 public sealed class SpdxLicenseTextMatcher
 {
@@ -212,8 +212,8 @@ public sealed class SpdxLicenseTextMatcher
     /// <summary>Attempts to identify one SPDX license, or the licenses that share the document's text.</summary>
     /// <param name="licenseTextUtf8">The UTF-8 license document.</param>
     /// <param name="licenseIds">
-    /// The resolved identifier. For <see cref="SpdxLicenseTextMatchKind.SharedTemplate"/>, every current identifier
-    /// the text is published for, separated by <c>; </c>. The document is one of them and does not say which.
+    /// The resolved identifier. For <see cref="SpdxLicenseTextMatchKind.SharedTemplate"/>, the identifiers
+    /// that share the text, separated by <c>; </c>. The document does not say which one applies.
     /// </param>
     /// <param name="kind">The evidence that produced <paramref name="licenseIds"/>, for provenance.</param>
     /// <returns><see langword="true" /> when the document names one license or one shared text.</returns>

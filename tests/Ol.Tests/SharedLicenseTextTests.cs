@@ -12,7 +12,7 @@ namespace Ol.Tests;
 /// </summary>
 /// <remarks>
 /// The GPL-3.0 text does not say whether the author grants <c>GPL-3.0-only</c> or <c>GPL-3.0-or-later</c>, so
-/// it resolves no single identifier. It still states that the package is one of the two. Dropping that let an
+/// it resolves no single identifier. It still shows which text the package ships. Dropping that let an
 /// npm package that declares ISC and ships the GPL resolve to ISC with nothing to contradict it.
 /// </remarks>
 public sealed class SharedLicenseTextTests
@@ -80,7 +80,7 @@ public sealed class SharedLicenseTextTests
     [Arguments("A", "B", "intro shared **text**", false)]
     // One of the two templates refuses the bold word, so strict matching cannot tell the whole list and names no part of it.
     [Arguments("A", "B", "**intro** shared text", false)]
-    // For a GNU text one template is enough, because it stands for both grants.
+    // For a text with an -only and an -or-later identifier one template is enough, because it stands for both grants.
     [Arguments("text-only", "text-or-later", "**intro** shared text", true)]
     [Arguments("text-only", "text-or-later", "intro shared **text**", false)]
     public async Task Identify_SharedTextUnderStrictMatching_NamesTheSameLicensesOrNothing(string first, string second, string document, bool expected)
@@ -152,7 +152,7 @@ public sealed class SharedLicenseTextTests
         await Assert.That(Violations(Reconcile(listing, Text(Gpl3)), "GPL-3.0-only", "GPL-3.0-or-later")).IsEqualTo(1);
     }
 
-    // A shared text is one more fact about the component. It never makes a claim that is not allowed disappear.
+    // A shared text is one more fact about the component. The claims beside it are still evaluated.
     [Test]
     // An SBOM that lists licenses keeps each one, although none of them resolves the component.
     [Arguments("id:GPL-3.0-only|id:SSPL-1.0", 1)]
@@ -224,7 +224,7 @@ public sealed class SharedLicenseTextTests
         }
     }
 
-    // A baseline must not take in a license the allow-list rejects, and a text whose every license is rejected is one.
+    // A baseline does not acknowledge a shared text when the allow-list rejects every license of it.
     [Test]
     [Arguments("ISC", false)]
     [Arguments("ISC,GPL-3.0-only", true)]

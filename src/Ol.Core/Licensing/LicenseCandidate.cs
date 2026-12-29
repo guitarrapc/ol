@@ -101,7 +101,7 @@ public enum LicenseCandidateKind : byte
     Location,
     LicenseSet,
 
-    /// <summary>One license text that SPDX publishes for several identifiers. Exactly one of them applies.</summary>
+    /// <summary>One license text that SPDX publishes for several identifiers. The text does not say which one applies.</summary>
     SharedText,
 }
 

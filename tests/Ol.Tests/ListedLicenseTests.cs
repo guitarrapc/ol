@@ -267,6 +267,71 @@ public sealed class ListedLicenseTests
         }
     }
 
+    // The expression that accounts for the others can come first, between them, or last.
+    [Test]
+    [Arguments("MIT", "SSPL-1.0", "MIT OR SSPL-1.0", LicenseStatus.Matched, 0)]
+    [Arguments("MIT", "SSPL-1.0", "MIT AND SSPL-1.0", LicenseStatus.Matched, 1)]
+    [Arguments("MIT", "MIT OR Apache-2.0", "MIT OR Apache-2.0 OR SSPL-1.0", LicenseStatus.Matched, 0)]
+    [Arguments("MIT", "SSPL-1.0", "MIT OR Apache-2.0", LicenseStatus.Conflict, 1)]
+    [Arguments("MIT", "SSPL-1.0", "Apache-2.0", LicenseStatus.Conflict, 1)]
+    [Arguments("MIT", "MIT OR MIT", "MIT AND MIT-0", LicenseStatus.Matched, 1)]
+    public async Task Merge_ThreeRowsInAnyOrder_ReachTheSameResult(string first, string second, string third, LicenseStatus expected, int violations)
+    {
+        var rows = new[] { first, second, third }.Select(static expression => Scan("expression:" + expression, null)).ToArray();
+        foreach (var order in Orders)
+        {
+            var component = Merge(rows[order[0]], rows[order[1]], rows[order[2]]);
+
+            await Assert.That(component.Status).IsEqualTo(expected);
+            await Assert.That(Violations(component, "MIT")).IsEqualTo(violations);
+        }
+    }
+
+    [Test]
+    public async Task Merge_FourRowsWithARepeatedChoice_ReachTheSameResultInAnyOrder()
+    {
+        var rows = new[] { "MIT", "Apache-2.0", "MIT OR MIT", "MIT AND Apache-2.0" }.Select(static expression => Scan("expression:" + expression, null)).ToArray();
+        foreach (var order in Orders)
+        {
+            for (var last = 0; last <= 3; last++)
+            {
+                var four = order.Select(index => rows[index]).ToList();
+                four.Insert(last, rows[3]);
+                var component = Merge([.. four]);
+
+                await Assert.That(component.Status).IsEqualTo(LicenseStatus.Matched);
+                await Assert.That(Violations(component, "MIT", "Apache-2.0")).IsEqualTo(0);
+            }
+        }
+    }
+
+    [Test]
+    public async Task Merge_EveryThreeRows_DoNotDependOnTheirOrder()
+    {
+        string[] rows =
+        [
+            "id:MIT", "id:Apache-2.0", "id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "expression:SSPL-1.0 OR MIT", "expression:MIT AND SSPL-1.0", "expression:(MIT OR SSPL-1.0) AND Apache-2.0", "expression:MIT OR Apache-2.0 OR SSPL-1.0", "expression:MIT OR MIT",
+            "id:MIT|id:SSPL-1.0", "id:MIT|id:Apache-2.0", "name:Example License", "name:Apache 2.0", "name:LicenseRef-Commercial|name:License :: OSI Approved :: MIT License",
+            "name:License :: OSI Approved :: MIT License", "name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+        ];
+        var scanned = rows.Select(static row => Scan(row, null)).Concat(rows.Select(static row => Scan(null, row))).ToArray();
+        var differences = new List<string>();
+        for (var i = 0; i < scanned.Length; i++)
+        {
+            for (var j = i; j < scanned.Length; j++)
+            {
+                for (var k = j; k < scanned.Length; k++)
+                {
+                    ScanComponent[] three = [scanned[i], scanned[j], scanned[k]];
+                    var results = Orders.Select(order => Merge(three[order[0]], three[order[1]], three[order[2]])).Select(static component => (component.Status, Violations(component, "MIT", "Apache-2.0"))).Distinct().ToArray();
+                    if (results.Length != 1) differences.Add($"{i}, {j}, {k}: {string.Join(" or ", results)}");
+                }
+            }
+        }
+
+        await Assert.That(differences).IsEmpty();
+    }
+
     // A classifier is compared whichever source states it. Only a detection gives way to a declaration.
     [Test]
     [Arguments("License :: OSI Approved :: GNU General Public License v3 (GPLv3)", LicenseStatus.Ambiguous, 1)]
@@ -308,10 +373,12 @@ public sealed class ListedLicenseTests
         }
     }
 
-    private static ScanComponent Merge(ScanComponent first, ScanComponent second)
+    private static readonly int[][] Orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+    private static ScanComponent Merge(params ReadOnlySpan<ScanComponent> rows)
     {
-        var merged = first with { License = default, Status = LicenseStatus.Unknown, PrimaryCandidate = default, AdditionalCandidates = [] };
-        foreach (var row in new[] { first, second })
+        var merged = rows[0] with { License = default, Status = LicenseStatus.Unknown, PrimaryCandidate = default, AdditionalCandidates = [] };
+        foreach (var row in rows)
         {
             for (var i = 0; i < row.CandidateCount; i++) merged = LicenseReconciler.AddCandidate(merged, row.GetCandidate(i));
         }

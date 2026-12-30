@@ -21,6 +21,36 @@ public sealed class LicenseReconciliationTests
         ["MIT", "Apache-2.0", "GPL-2.0-only", "GPL-3.0-only", "Unicode-3.0", "BSL-1.0", "Unlicense"],
         ["LLVM-exception"]);
 
+    // Reconciling several expressions gives one result in any order only when the relation is transitive.
+    [Test]
+    public async Task IsAccountedFor_EveryThreeExpressions_IsTransitive()
+    {
+        string[] licenses = ["MIT", "Apache-2.0", "GPL-2.0-only", "(MIT)", "Apache-2.0 WITH LLVM-exception", "(Apache-2.0) WITH LLVM-exception"];
+        var pairs = licenses.SelectMany(PairsWith).ToArray();
+        string[] nested = ["MIT OR MIT OR MIT", "MIT AND Apache-2.0", "(MIT OR MIT) AND Apache-2.0", "(MIT OR Apache-2.0) AND MIT", "(MIT AND Apache-2.0) OR MIT"];
+        var groups = pairs.Where(static pair => !pair.Contains("GPL") && !pair.Contains("WITH")).SelectMany(static pair => new[] { $"({pair})", $"({pair}) AND MIT", $"({pair}) OR MIT", $"MIT OR ({pair})", $"{pair} OR Apache-2.0" });
+        var expressions = licenses.Concat(pairs).Concat(nested).Concat(groups).Select(Normalize).Distinct().ToArray();
+        var covers = expressions.Select(observed => expressions.Select(stated => SpdxExpressionRelation.IsAccountedFor(observed.Span, stated.Span)).ToArray()).ToArray();
+        var failures = new List<string>();
+        for (var a = 0; a < expressions.Length; a++)
+        {
+            for (var b = 0; b < expressions.Length; b++)
+            {
+                if (!covers[a][b]) continue;
+                for (var c = 0; c < expressions.Length; c++)
+                {
+                    if (covers[b][c] && !covers[a][c]) failures.Add($"{expressions[a]} < {expressions[b]} < {expressions[c]}");
+                }
+            }
+        }
+
+        await Assert.That(expressions.Length).IsGreaterThan(100);
+        await Assert.That(failures).IsEmpty();
+
+        IEnumerable<string> PairsWith(string left) => licenses.SelectMany(right => new[] { $"{left} OR {right}", $"{left} AND {right}" });
+        static Utf8Slice Normalize(string value) => SpdxExpression.TryNormalize(Encoding.UTF8.GetBytes(value), Spdx, out var normalized, out _) ? normalized : throw new InvalidOperationException(value);
+    }
+
     // Equivalence classes for the relation between two valid expressions: identical, subset either way,
     // equal sets in a different order, disjoint, overlapping but neither subset, one license named
     // inside a conjunction, one license named inside a nested conjunction, a license absent from a

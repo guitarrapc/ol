@@ -29,11 +29,18 @@ internal static class SpdxExpressionRelation
     /// <remarks>
     /// The two rules of expression agreement in spdx.md: a choice covered by a wider choice, and a single license
     /// named among the licenses another expression requires. Keep the second restricted to one license on one side —
-    /// two compound expressions can share a license and still require different terms.
+    /// two compound expressions can share a license and still require different terms. A choice that repeats one
+    /// license, such as <c>MIT OR MIT</c>, is that license. The first rule already treats the two as equal, so the
+    /// second has to as well, or the relation is not transitive and reconciliation depends on evidence order.
     /// </remarks>
     public static bool IsAccountedFor(ReadOnlySpan<byte> observed, ReadOnlySpan<byte> stated)
-        => IsSubsetOf(observed, stated)
-        || (IsSingleLicense(observed) && Names(stated, observed));
+    {
+        // Sources often repeat the same expression, and comparing its disjuncts takes quadratic time.
+        if (observed.SequenceEqual(stated) || IsSubsetOf(observed, stated)) return true;
+        var remainder = observed;
+        var license = TakeDisjunct(ref remainder);
+        return IsSingleLicense(license) && IsSubsetOf(remainder, license) && Names(stated, license);
+    }
 
     /// <summary>
     /// Reports whether every top-level disjunct of <paramref name="subset"/> also occurs in

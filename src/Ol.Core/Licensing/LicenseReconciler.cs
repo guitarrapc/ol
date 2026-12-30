@@ -43,6 +43,7 @@ public static class LicenseReconciler
         var hasError = false;
         var matchedCount = 0;
         var candidateWarnings = LicenseCandidateWarnings.None;
+        var hasDeclaration = HoldsReadDeclaration(component);
         try
         {
             for (var i = 0; i < component.CandidateCount; i++)
@@ -51,6 +52,9 @@ public static class LicenseReconciler
                 candidateWarnings |= candidate.Warnings;
                 switch (candidate.Status)
                 {
+                    case LicenseStatus.Matched when hasDeclaration && IsDetection(candidate):
+                        // Compared with the result below. It never supplies one beside a declaration.
+                        break;
                     case LicenseStatus.Matched:
                         matchedCount = AddExpression(matched, matchedCount, candidate.Normalized);
                         break;
@@ -69,6 +73,7 @@ public static class LicenseReconciler
 
             var contradiction = matchedCount == 1 ? FindContradictingText(component, matched[0]) : default;
             var isOpenListing = matchedCount == 1 && HoldsOpenListedLicense(component, matched[0]);
+            if (contradiction.IsEmpty && !isOpenListing && hasDeclaration && matchedCount == 1) contradiction = FindUnstatedDetection(component, matched[0]);
             var (license, status) = matchedCount switch
             {
                 1 when !contradiction.IsEmpty => (LicenseText.Conflict(matched[0], contradiction), LicenseStatus.Conflict),
@@ -181,6 +186,45 @@ public static class LicenseReconciler
             var candidate = component.GetCandidate(i);
             if (candidate.Kind == LicenseCandidateKind.SharedText
                 && !SpdxExpressionRelation.NamesSharedText(expression.Span, candidate.Normalized.Span))
+            {
+                return candidate.Normalized;
+            }
+        }
+
+        return default;
+    }
+
+    private static bool IsDetection(in LicenseCandidate candidate) => candidate.Evidence.SbomField == SbomLicenseField.CycloneDxEvidenceLicenses;
+
+    /// <summary>Tests whether an SBOM declares a license that Ol read, alone or in a listing.</summary>
+    private static bool HoldsReadDeclaration(in ScanComponent component)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var candidate = component.GetCandidate(i);
+            if (candidate.Evidence.SbomField == SbomLicenseField.CycloneDxLicenses
+                && (candidate.Status == LicenseStatus.Matched || candidate.Evidence.ListingEntry == SbomListingEntry.Read))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Finds a detection that <paramref name="expression"/>, which others stated, does not account for.</summary>
+    /// <remarks>
+    /// The observed licenses contract in spdx.md. The SBOM reader applies it to one component. A merge reads every
+    /// candidate again, and treating the detection as one more source let a package that declares SSPL-1.0 pass as
+    /// MIT OR SSPL-1.0 because its producer detected that.
+    /// </remarks>
+    private static Utf8Slice FindUnstatedDetection(in ScanComponent component, Utf8Slice expression)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var candidate = component.GetCandidate(i);
+            if (candidate.Status == LicenseStatus.Matched && IsDetection(candidate)
+                && !SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span))
             {
                 return candidate.Normalized;
             }

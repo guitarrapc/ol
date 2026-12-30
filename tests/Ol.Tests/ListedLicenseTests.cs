@@ -267,6 +267,39 @@ public sealed class ListedLicenseTests
         }
     }
 
+    // What the SBOM reader decides about a declaration and the detection beside it has to hold after a merge.
+    [Test]
+    [Arguments("id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "id:MIT", LicenseStatus.Conflict, 1)]
+    [Arguments("id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "id:SSPL-1.0", LicenseStatus.Conflict, 1)]
+    [Arguments("id:SSPL-1.0", "expression:MIT OR SSPL-1.0", null, LicenseStatus.Conflict, 1)]
+    [Arguments("id:SSPL-1.0", "expression:MIT AND SSPL-1.0", "id:MIT", LicenseStatus.Conflict, 1)]
+    [Arguments("id:MIT", "expression:MIT OR SSPL-1.0", "id:MIT", LicenseStatus.Conflict, 1)]
+    [Arguments("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0", null, LicenseStatus.Ambiguous, 1)]
+    [Arguments("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "id:MIT", LicenseStatus.Ambiguous, 1)]
+    // The declaration, or another source, accounts for the detection.
+    [Arguments("expression:MIT OR SSPL-1.0", "id:MIT", "id:MIT", LicenseStatus.Matched, 0)]
+    [Arguments("id:SSPL-1.0", "id:MIT", "expression:MIT OR SSPL-1.0", LicenseStatus.Matched, 0)]
+    [Arguments("id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "expression:MIT OR SSPL-1.0", LicenseStatus.Matched, 0)]
+    public async Task Merge_DetectionBesideADeclaration_IsNeverAdopted(string declared, string detected, string? other, LicenseStatus expected, int violations)
+    {
+        var together = Scan(declared, detected);
+        var declaration = Scan(declared, null);
+        var detection = Scan(null, detected);
+        var source = other is null ? default(ScanComponent?) : Scan(other, null);
+        // The lockfile row states the other license, so it is no SBOM declaration.
+        var row = source is { } stated ? stated with { PrimaryCandidate = stated.PrimaryCandidate with { Source = LicenseCandidateSource.DependencyInput, Evidence = default } } : together with { PrimaryCandidate = default, AdditionalCandidates = [] };
+        ScanComponent[] results =
+        [
+            Merge(row, together), Merge(together, row),
+            Merge(row, declaration, detection), Merge(row, detection, declaration), Merge(detection, row, declaration), Merge(declaration, detection, row),
+        ];
+        foreach (var component in results)
+        {
+            await Assert.That(component.Status).IsEqualTo(expected);
+            await Assert.That(Violations(component, "MIT")).IsEqualTo(violations);
+        }
+    }
+
     // The expression that accounts for the others can come first, between them, or last.
     [Test]
     [Arguments("MIT", "SSPL-1.0", "MIT OR SSPL-1.0", LicenseStatus.Matched, 0)]
@@ -314,7 +347,13 @@ public sealed class ListedLicenseTests
             "id:MIT|id:SSPL-1.0", "id:MIT|id:Apache-2.0", "name:Example License", "name:Apache 2.0", "name:LicenseRef-Commercial|name:License :: OSI Approved :: MIT License",
             "name:License :: OSI Approved :: MIT License", "name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
         ];
-        var scanned = rows.Select(static row => Scan(row, null)).Concat(rows.Select(static row => Scan(null, row))).ToArray();
+        // One row can also state a declaration and a detection together.
+        (string Declared, string Detected)[] both =
+        [
+            ("id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("id:SSPL-1.0", "expression:MIT AND SSPL-1.0"), ("expression:MIT OR SSPL-1.0", "id:MIT"), ("id:MIT", "id:SSPL-1.0"),
+            ("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("name:Example License", "id:MIT"), ("id:MIT", "id:MIT|id:SSPL-1.0"),
+        ];
+        var scanned = rows.Select(static row => Scan(row, null)).Concat(rows.Select(static row => Scan(null, row))).Concat(both.Select(static row => Scan(row.Declared, row.Detected))).ToArray();
         var differences = new List<string>();
         for (var i = 0; i < scanned.Length; i++)
         {

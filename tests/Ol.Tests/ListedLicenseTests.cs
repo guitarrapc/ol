@@ -195,6 +195,8 @@ public sealed class ListedLicenseTests
     [Arguments("name:LicenseRef-Commercial|name:License :: OSI Approved :: MIT License", "MIT", LicenseStatus.Ambiguous)]
     [Arguments("name:MIT OR |name:License :: OSI Approved :: MIT License", "MIT", LicenseStatus.Ambiguous)]
     [Arguments("name:Apache 2.0|name:License :: OSI Approved :: Apache Software License", "Apache-1.1", LicenseStatus.Ambiguous)]
+    [Arguments("name:Apache Software License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0|name:License :: OSI Approved :: Apache Software License", "Apache-2.0", LicenseStatus.Matched)]
+    [Arguments("name:Apache Software License, Version 2.0, http://www.apache.org/licenses/|name:License :: OSI Approved :: Apache Software License", "Apache-2.0", LicenseStatus.Ambiguous)]
     [Arguments("id:Apache-2.0|name:apache 2.0", "Apache-2.0", LicenseStatus.Matched)]
     // A classifier that stands alone still names a license.
     [Arguments("name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", "MIT", LicenseStatus.Ambiguous)]
@@ -262,6 +264,25 @@ public sealed class ListedLicenseTests
                     failures.Add($"{row}: {component.Status} {component.License}, merged {merged.Status} {merged.License}");
                 }
             }
+        }
+    }
+
+    // A classifier is compared whichever source states it. Only a detection gives way to a declaration.
+    [Test]
+    [Arguments("License :: OSI Approved :: GNU General Public License v3 (GPLv3)", LicenseStatus.Ambiguous, 1)]
+    [Arguments("License :: OSI Approved :: MIT License", LicenseStatus.Matched, 0)]
+    public async Task Merge_ClassifierFromALockfile_IsComparedWithTheDeclaration(string classifier, LicenseStatus expected, int violations)
+    {
+        var declared = Scan("id:MIT", null);
+        var lockfile = declared with
+        {
+            PrimaryCandidate = LicenseCandidateFactory.Create(LicenseCandidateSource.DependencyInput, LicenseCandidateKind.License, Utf8Slice.FromString(classifier), Spdx, new LicenseEvidence(LicenseEvidenceKind.DependencyInput)),
+        };
+
+        foreach (var component in new[] { Merge(lockfile, declared), Merge(declared, lockfile) })
+        {
+            await Assert.That(component.Status).IsEqualTo(expected);
+            await Assert.That(Violations(component, "MIT")).IsEqualTo(violations);
         }
     }
 

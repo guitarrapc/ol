@@ -214,8 +214,8 @@ public static class LicenseReconciler
     /// Evidence that identifies one entry does not say that the others do not apply. Resolving the component to
     /// that entry let one that lists MIT and SSPL-1.0 pass as MIT as soon as an MIT text was read. An expression
     /// that names every entry states how they relate, so it does resolve. A detected listing is no claim beside
-    /// a declaration of the expression, as spdx.md states for observed licenses. The entries of several SBOM rows can
-    /// be merged in any order, so no answer here depends on which entry comes first.
+    /// a declaration of the expression, as spdx.md states for observed licenses. A classifier from any other source, such
+    /// as a lockfile, is not a detection.
     /// </remarks>
     private static bool HoldsOpenListedLicense(in ScanComponent component, Utf8Slice expression)
     {
@@ -234,7 +234,7 @@ public static class LicenseReconciler
             if (isAccountedFor) isDeclared |= isDeclaration && isRead;
             // One value Ol cannot read gives way to a license another source states. A classifier does not, because it names one.
             else if (candidate.Normalized.IsEmpty || entry == SbomListingEntry.None && !PyPiLicenseClassifier.IsClassifier(candidate.Raw.Span)) continue;
-            else if (isDeclaration) return true;
+            else if (candidate.Evidence.SbomField != SbomLicenseField.CycloneDxEvidenceLicenses) return true;
             else hasOpenDetection = true;
         }
 

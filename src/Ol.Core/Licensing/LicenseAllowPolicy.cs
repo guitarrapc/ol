@@ -397,11 +397,18 @@ public sealed class LicenseAllowPolicy
     private bool IsAllowedOnEveryReading(in ScanComponent component)
     {
         var stated = false;
+        // Finding what a value repeats reads every candidate, so one that a component states many times is looked up once.
+        HashSet<Utf8Slice>? repetitions = null;
         var candidateCount = component.CandidateCount;
         for (var i = 0; i < candidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
-            if (candidate.Normalized.IsEmpty || IsRepetition(component, candidate)) continue;
+            if (candidate.Normalized.IsEmpty || repetitions is not null && repetitions.Contains(candidate.Raw)) continue;
+            if (IsRepetition(component, candidate))
+            {
+                (repetitions ??= []).Add(candidate.Raw);
+                continue;
+            }
 
             var allowed = candidate.Kind is LicenseCandidateKind.LicenseSet or LicenseCandidateKind.SharedText
                 ? IsAllowedSet(candidate.Normalized.Span)

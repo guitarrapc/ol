@@ -116,6 +116,7 @@ internal static class LicenseRepetition
         ("Apache License v2.0"u8.ToArray(), "Apache-2.0"u8.ToArray()),
         ("Apache License Version 2.0"u8.ToArray(), "Apache-2.0"u8.ToArray()),
         ("Apache License, Version 2.0"u8.ToArray(), "Apache-2.0"u8.ToArray()),
+        ("Apache Software License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0"u8.ToArray(), "Apache-2.0"u8.ToArray()),
         ("Apache Software License 2.0"u8.ToArray(), "Apache-2.0"u8.ToArray()),
         ("BSD"u8.ToArray(), "BSD-* 0BSD"u8.ToArray()),
         ("BSD License"u8.ToArray(), "BSD-* 0BSD"u8.ToArray()),

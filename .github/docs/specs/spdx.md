@@ -457,7 +457,7 @@ Two valid expressions collapse to one when neither withdraws what the other stat
 
 **A single license is covered by an expression that names it.** When one side is one license — with or without a `WITH` exception — and the other names that license among the licenses it requires, the two agree. This rule exists because a repository-level detector cannot express a conjunction at all: `(MIT OR Apache-2.0) AND Unicode-3.0` beside an observed `Apache-2.0` is one source stating the terms and another naming a license those terms already list, not two sources disagreeing. Without it, every Rust project reaching `unicode-ident` reported a conflict that no source ever stated.
 
-It is restricted to a single license on one side, because two compound expressions can share a license and still require different terms: `MIT AND Unicode-3.0` and `MIT AND BSL-1.0` remain a disagreement. `WITH` binds to the license it modifies rather than acting as an operator, so `Apache-2.0 WITH LLVM-exception OR MIT` is not satisfied by a bare `Apache-2.0`, which is not among the options offered.
+It is restricted to a single license on one side, because two compound expressions can share a license and still require different terms: `MIT AND Unicode-3.0` and `MIT AND BSL-1.0` remain a disagreement. A choice that repeats one license, such as `MIT OR MIT`, counts as that single license. `WITH` binds to the license it modifies rather than acting as an operator, so `Apache-2.0 WITH LLVM-exception OR MIT` is not satisfied by a bare `Apache-2.0`, which is not among the options offered.
 
 <a id="contract-expression-set"></a>
 

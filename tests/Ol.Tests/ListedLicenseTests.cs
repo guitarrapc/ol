@@ -274,6 +274,7 @@ public sealed class ListedLicenseTests
     [Arguments("MIT", "MIT OR Apache-2.0", "MIT OR Apache-2.0 OR SSPL-1.0", LicenseStatus.Matched, 0)]
     [Arguments("MIT", "SSPL-1.0", "MIT OR Apache-2.0", LicenseStatus.Conflict, 1)]
     [Arguments("MIT", "SSPL-1.0", "Apache-2.0", LicenseStatus.Conflict, 1)]
+    [Arguments("MIT", "MIT OR MIT", "MIT AND MIT-0", LicenseStatus.Matched, 1)]
     public async Task Merge_ThreeRowsInAnyOrder_ReachTheSameResult(string first, string second, string third, LicenseStatus expected, int violations)
     {
         var rows = new[] { first, second, third }.Select(static expression => Scan("expression:" + expression, null)).ToArray();
@@ -287,11 +288,29 @@ public sealed class ListedLicenseTests
     }
 
     [Test]
+    public async Task Merge_FourRowsWithARepeatedChoice_ReachTheSameResultInAnyOrder()
+    {
+        var rows = new[] { "MIT", "Apache-2.0", "MIT OR MIT", "MIT AND Apache-2.0" }.Select(static expression => Scan("expression:" + expression, null)).ToArray();
+        foreach (var order in Orders)
+        {
+            for (var last = 0; last <= 3; last++)
+            {
+                var four = order.Select(index => rows[index]).ToList();
+                four.Insert(last, rows[3]);
+                var component = Merge([.. four]);
+
+                await Assert.That(component.Status).IsEqualTo(LicenseStatus.Matched);
+                await Assert.That(Violations(component, "MIT", "Apache-2.0")).IsEqualTo(0);
+            }
+        }
+    }
+
+    [Test]
     public async Task Merge_EveryThreeRows_DoNotDependOnTheirOrder()
     {
         string[] rows =
         [
-            "id:MIT", "id:Apache-2.0", "id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "expression:SSPL-1.0 OR MIT", "expression:MIT AND SSPL-1.0", "expression:(MIT OR SSPL-1.0) AND Apache-2.0", "expression:MIT OR Apache-2.0 OR SSPL-1.0",
+            "id:MIT", "id:Apache-2.0", "id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "expression:SSPL-1.0 OR MIT", "expression:MIT AND SSPL-1.0", "expression:(MIT OR SSPL-1.0) AND Apache-2.0", "expression:MIT OR Apache-2.0 OR SSPL-1.0", "expression:MIT OR MIT",
             "id:MIT|id:SSPL-1.0", "id:MIT|id:Apache-2.0", "name:Example License", "name:Apache 2.0", "name:LicenseRef-Commercial|name:License :: OSI Approved :: MIT License",
             "name:License :: OSI Approved :: MIT License", "name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
         ];

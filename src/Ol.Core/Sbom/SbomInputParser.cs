@@ -1,4 +1,5 @@
 ﻿using Ol.Core.Licensing;
+using Ol.Core.PackageManagers;
 using Ol.Core.Spdx;
 using System.Buffers;
 
@@ -590,6 +591,7 @@ internal static class SbomInputParser
         var invalidCount = 0;
         var firstValue = default(Utf8Slice);
         var secondValue = default(Utf8Slice);
+        var unreadValue = default(Utf8Slice);
 
         try
         {
@@ -632,6 +634,7 @@ internal static class SbomInputParser
                 else if (candidate.Status == LicenseStatus.Invalid)
                 {
                     invalidCount++;
+                    if (unreadValue.IsEmpty && !PyPiLicenseClassifier.IsOsiApproved(candidate.Raw.Span)) unreadValue = candidate.Raw;
                     if (firstValue.IsEmpty)
                     {
                         firstValue = candidate.Raw;
@@ -640,6 +643,7 @@ internal static class SbomInputParser
                 else
                 {
                     ambiguousCount++;
+                    if (unreadValue.IsEmpty && !PyPiLicenseClassifier.IsOsiApproved(candidate.Raw.Span)) unreadValue = candidate.Raw;
                     if (firstValue.IsEmpty)
                     {
                         firstValue = candidate.Raw;
@@ -649,13 +653,16 @@ internal static class SbomInputParser
 
             var primaryCandidate = candidateCount == 0 ? default : candidateBuffer[0];
             var additionalCandidates = candidateCount < 2 ? [] : candidateBuffer.AsSpan(1, candidateCount - 1).ToArray();
-            if (validCount == 1)
+            if (validCount == 1 && unreadValue.IsEmpty)
             {
                 return (firstValue, LicenseStatus.Matched, primaryCandidate, additionalCandidates);
             }
 
-            if (validCount > 1)
+            if (validCount > 0)
             {
+                // An entry Ol cannot read may name another license, so one readable entry beside it does not resolve the component.
+                if (secondValue.IsEmpty) secondValue = unreadValue;
+
                 // The collection resolves to no single expression, so no entry in it resolves one
                 // either. Leaving each entry as a resolved claim would let a later evidence source see
                 // them as separate sources disagreeing, and report a conflict this document never
@@ -666,7 +673,7 @@ internal static class SbomInputParser
                     Demote(ref additionalCandidates[i]);
                 }
 
-                return (secondValue.IsEmpty ? firstValue : LicenseText.Conflict(firstValue, secondValue), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
+                return (secondValue.IsEmpty ? firstValue : LicenseReconciler.DisplayClaims(firstValue, primaryCandidate, additionalCandidates), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
             }
 
             if (invalidCount > 0)

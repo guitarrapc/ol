@@ -1,4 +1,5 @@
 ﻿using System.Buffers;
+using Ol.Core.PackageManagers;
 using Ol.Core.Spdx;
 
 namespace Ol.Core.Licensing;
@@ -84,13 +85,15 @@ public static class LicenseReconciler
             }
 
             var contradiction = matchedCount == 1 ? FindContradictingText(component, matched[0]) : default;
+            var isOpenListing = matchedCount == 1 && HoldsOpenListedLicense(component, matched[0]);
             var (license, status) = matchedCount switch
             {
                 1 when !contradiction.IsEmpty => (LicenseText.Conflict(matched[0], contradiction), LicenseStatus.Conflict),
+                1 when isOpenListing => (DisplayClaims(matched[0], component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
                 1 => (matched[0], LicenseStatus.Matched),
                 > 1 => (LicenseText.Conflict(matched[0], matched[1]), LicenseStatus.Conflict),
                 // A text Ol read outranks a claim it could not read, as a single matched text does.
-                _ when sharedText is { } value => (DisplaySharedText(component, value.Normalized), LicenseStatus.Ambiguous),
+                _ when sharedText is { } value => (DisplayClaims(value.Normalized, component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
                 _ when invalid is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Invalid),
                 _ when ambiguous is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Ambiguous),
                 _ when hasError => (default(Utf8Slice), LicenseStatus.Error),
@@ -106,21 +109,21 @@ public static class LicenseReconciler
         }
     }
 
-    /// <summary>Shows a shared text and the other claims policy evaluates beside it.</summary>
+    /// <summary>Shows a license or a shared text and the other claims policy evaluates beside it.</summary>
     /// <remarks>
-    /// Such a claim can be what stops the component, so a report that shows the text alone would name only licenses
-    /// the allow-list may hold. A claim of one of the text's own identifiers adds nothing. Ol writes a set of licenses
+    /// Such a claim can be what stops the component, so a report that shows the first value alone would name only
+    /// licenses the allow-list may hold. A claim of the license or of one of the text's own identifiers adds nothing. Ol writes a set of licenses
     /// with <c>;</c> and policy reads it, but not free text with the same spelling, so that is shown as a quotation.
     /// </remarks>
-    private static Utf8Slice DisplaySharedText(in ScanComponent component, Utf8Slice sharedText)
+    internal static Utf8Slice DisplayClaims(Utf8Slice first, in LicenseCandidate primary, ReadOnlySpan<LicenseCandidate> additional)
     {
-        var shown = new List<Utf8Slice> { sharedText };
+        var shown = new List<Utf8Slice> { first };
         HashSet<Utf8Slice>? seen = null;
-        for (var i = 0; i < component.CandidateCount; i++)
+        for (var i = -1; i < additional.Length; i++)
         {
-            var candidate = component.GetCandidate(i);
+            var candidate = i < 0 ? primary : additional[i];
             var claim = candidate.Normalized;
-            if (claim.IsEmpty || claim.Equals(sharedText) && IsSet(candidate) || IsMember(claim.Span, sharedText.Span)) continue;
+            if (claim.IsEmpty || claim.Equals(first) && IsSet(candidate) || IsMember(claim.Span, first.Span)) continue;
             if (!IsSet(candidate) && claim.Span.Contains((byte)';')) claim = Utf8Slice.FromString($"stated as \"{claim}\"");
             if ((seen ??= []).Add(claim)) shown.Add(claim);
         }
@@ -162,6 +165,37 @@ public static class LicenseReconciler
         }
 
         return default;
+    }
+
+    /// <summary>
+    /// Tests whether an SBOM license listing holds an entry that <paramref name="expression"/> does not name.
+    /// </summary>
+    /// <remarks>
+    /// Evidence that identifies one entry does not say that the others do not apply. Resolving the component to
+    /// that entry let one that lists MIT and SSPL-1.0 pass as MIT as soon as an MIT text was read. An expression
+    /// that names every entry states how they relate, so it does resolve. A detected listing is no claim beside
+    /// a declaration, as spdx.md states for observed licenses.
+    /// </remarks>
+    private static bool HoldsOpenListedLicense(in ScanComponent component, Utf8Slice expression)
+    {
+        var field = SbomLicenseField.None;
+        var count = 0;
+        var open = false;
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var candidate = component.GetCandidate(i);
+            var candidateField = candidate.Evidence.SbomField;
+            if (candidate.Normalized.IsEmpty || candidateField is not (SbomLicenseField.CycloneDxLicenses or SbomLicenseField.CycloneDxEvidenceLicenses)) continue;
+            // A classifier usually repeats the license field of the same Python package. The two are not compared.
+            if (PyPiLicenseClassifier.IsOsiApproved(candidate.Raw.Span)) continue;
+            // The parser records the declared licenses before the detected ones.
+            if (field == SbomLicenseField.None) field = candidateField;
+            if (candidateField != field) continue;
+            count++;
+            open |= !SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span);
+        }
+
+        return count > 1 && open;
     }
 
     /// <summary>

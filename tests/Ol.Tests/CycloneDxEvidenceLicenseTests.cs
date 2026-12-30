@@ -101,8 +101,9 @@ public sealed class CycloneDxEvidenceLicenseTests
             component,
             LicenseCandidateFactory.Create(LicenseCandidateSource.PackageRegistry, LicenseCandidateKind.License, "MIT"u8, Spdx));
 
-        await Assert.That(enriched.Status).IsEqualTo(LicenseStatus.Matched);
-        await Assert.That(enriched.License.ToString()).IsEqualTo("MIT");
+        // The later source names one entry. Whether the other applies stays open.
+        await Assert.That(enriched.Status).IsEqualTo(LicenseStatus.Ambiguous);
+        await Assert.That(enriched.License.ToString()).IsEqualTo("MIT, Apache-2.0 (?)");
     }
 
     [Test]

@@ -11,6 +11,13 @@
 /// </remarks>
 public static class PyPiLicenseClassifier
 {
+    /// <summary>Reports whether a value is a PyPI classifier for an OSI-approved license.</summary>
+    /// <remarks>
+    /// An SBOM generator can write the classifiers of a Python package beside its license field, as two spellings of
+    /// one declaration: <c>requests</c> has <c>Apache-2.0</c> and <c>License :: OSI Approved :: Apache Software License</c>.
+    /// </remarks>
+    public static bool IsOsiApproved(ReadOnlySpan<byte> value) => value.StartsWith("License :: OSI Approved :: "u8);
+
     /// <summary>
     /// Reports whether a value is a PyPI license classifier that names a family rather than a license.
     /// </summary>
@@ -20,7 +27,7 @@ public static class PyPiLicenseClassifier
     {
         // Ordered as the appendix lists them. Every entry was verified to exist verbatim in the PyPI
         // classifier vocabulary; a typo here would silently stop explaining one of them.
-        if (!value.StartsWith("License :: OSI Approved :: "u8))
+        if (!IsOsiApproved(value))
         {
             return false;
         }

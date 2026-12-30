@@ -98,6 +98,22 @@ public static class LicenseCandidateFactory
             evidence);
     }
 
+    /// <summary>
+    /// Creates one candidate from what <see cref="SpdxLicenseTextMatcher.TryIdentify"/> read in a package's document.
+    /// </summary>
+    /// <param name="licenseIds">The identifier, or the identifiers that share the text.</param>
+    /// <param name="matchKind">The evidence that produced <paramref name="licenseIds"/>.</param>
+    /// <param name="spdxLicenseIndex">The active SPDX data index.</param>
+    /// <param name="evidence">Typed provenance that substantiates the candidate.</param>
+    /// <returns>The candidate, which is ambiguous when several identifiers share the text.</returns>
+    public static LicenseCandidate CreateFromDocument(string licenseIds, SpdxLicenseTextMatchKind matchKind, SpdxLicenseIndex spdxLicenseIndex, LicenseEvidence evidence)
+    {
+        var value = Utf8Slice.FromString(licenseIds);
+        return matchKind == SpdxLicenseTextMatchKind.SharedTemplate
+            ? new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.SharedText, value, value, LicenseStatus.Ambiguous, false, LicenseCandidateWarnings.None, evidence)
+            : Create(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, value, spdxLicenseIndex, evidence);
+    }
+
     /// <summary>Normalizes every member of a listing, or reports that at least one does not resolve.</summary>
     /// <remarks>
     /// Re-joined into one value rather than kept as an array: a candidate is a flat record on every scanned

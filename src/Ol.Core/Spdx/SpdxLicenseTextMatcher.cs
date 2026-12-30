@@ -22,6 +22,9 @@ public enum SpdxLicenseTextMatchKind : byte
 
     /// <summary>The document declares one license by a URL the SPDX license list publishes for it.</summary>
     DeclaredUrl = 2,
+
+    /// <summary>The document reproduces a text that SPDX publishes for several licenses, and does not say which one applies.</summary>
+    SharedTemplate = 3,
 }
 
 /// <summary>Provides the stable matcher identifiers persisted as evidence provenance.</summary>
@@ -30,7 +33,7 @@ public static class SpdxLicenseTextMatchKinds
     /// <summary>Gets the stable matcher identifier a report and a baseline record.</summary>
     public static string ToMatcherId(this SpdxLicenseTextMatchKind value) => value switch
     {
-        SpdxLicenseTextMatchKind.Template => "spdx-template",
+        SpdxLicenseTextMatchKind.Template or SpdxLicenseTextMatchKind.SharedTemplate => "spdx-template",
         SpdxLicenseTextMatchKind.DeclaredUrl => "spdx-license-url",
         _ => "",
     };
@@ -40,7 +43,7 @@ public static class SpdxLicenseTextMatchKinds
 /// <remarks>
 /// Construction validates template rules and indexes required literal anchors. A candidate is
 /// compiled on first use, after the anchor index selects it, and one compiled program is kept. Runtime matching bounds both document
-/// bytes and match work, never elapsed time, and more than one matching identifier is deliberately unresolved.
+/// bytes and match work, never elapsed time, and identifiers whose templates match equally well are not narrowed to one.
 /// </remarks>
 public sealed class SpdxLicenseTextMatcher
 {
@@ -200,7 +203,23 @@ public sealed class SpdxLicenseTextMatcher
     /// <returns><see langword="true" /> when the document names exactly one license.</returns>
     public bool TryMatch(ReadOnlySpan<byte> licenseTextUtf8, out string licenseId, out SpdxLicenseTextMatchKind kind)
     {
+        if (TryIdentify(licenseTextUtf8, out licenseId, out kind) && kind != SpdxLicenseTextMatchKind.SharedTemplate) return true;
         licenseId = string.Empty;
+        kind = SpdxLicenseTextMatchKind.None;
+        return false;
+    }
+
+    /// <summary>Attempts to identify one SPDX license, or the licenses that share the document's text.</summary>
+    /// <param name="licenseTextUtf8">The UTF-8 license document.</param>
+    /// <param name="licenseIds">
+    /// The resolved identifier. For <see cref="SpdxLicenseTextMatchKind.SharedTemplate"/>, the identifiers
+    /// that share the text, separated by <c>; </c>. The document does not say which one applies.
+    /// </param>
+    /// <param name="kind">The evidence that produced <paramref name="licenseIds"/>, for provenance.</param>
+    /// <returns><see langword="true" /> when the document names one license or one shared text.</returns>
+    public bool TryIdentify(ReadOnlySpan<byte> licenseTextUtf8, out string licenseIds, out SpdxLicenseTextMatchKind kind)
+    {
+        licenseIds = string.Empty;
         kind = SpdxLicenseTextMatchKind.None;
         if (licenseTextUtf8.IsEmpty || licenseTextUtf8.Length > maximumTextBytes)
         {
@@ -222,14 +241,14 @@ public sealed class SpdxLicenseTextMatcher
         {
             Span<char> characters = stackalloc char[characterCount];
             StrictUtf8.GetChars(licenseTextUtf8, characters);
-            return TryMatchCharacters(characters, out licenseId, out kind);
+            return TryMatchCharacters(characters, out licenseIds, out kind);
         }
 
         var rented = System.Buffers.ArrayPool<char>.Shared.Rent(characterCount);
         try
         {
             var written = StrictUtf8.GetChars(licenseTextUtf8, rented);
-            return TryMatchCharacters(rented.AsSpan(0, written), out licenseId, out kind);
+            return TryMatchCharacters(rented.AsSpan(0, written), out licenseIds, out kind);
         }
         finally
         {
@@ -259,7 +278,7 @@ public sealed class SpdxLicenseTextMatcher
             SpdxLicenseTemplateProgram.Fold(text, foldedText);
             var lookup = anchoredPatterns.GetAlternateLookup<ReadOnlySpan<char>>();
             var best = -1;
-            var tied = false;
+            List<int>? tied = null;
             var wordStart = 0;
             var boundCount = 0;
             // Anchors are folded like the document, so the index never drops a template the match would accept.
@@ -296,7 +315,8 @@ public sealed class SpdxLicenseTextMatcher
             var words = wordBounds.AsSpan(0, boundCount);
             if (best >= 0)
             {
-                if (tied || HoldsAnotherLicenseText(best, visited, foldedText) || HoldsAnotherLicensePassage(best, foldedText, words)) return false;
+                if (!IsOneText(best, tied) || HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(best, foldedText, words)) return false;
+                if (tied is not null || patterns[best].GetGrants(patterns).Length != 0) return TryListShared(best, tied, text, foldedText, ref licenseId, ref kind);
                 licenseId = patterns[best].LicenseId;
             }
 
@@ -326,6 +346,47 @@ public sealed class SpdxLicenseTextMatcher
             ArrayPool<int>.Shared.Return(wordBounds);
             ArrayPool<char>.Shared.Return(rentedText);
             ArrayPool<bool>.Shared.Return(visited);
+        }
+    }
+
+    /// <summary>Lists the licenses that share the document's text.</summary>
+    /// <remarks>
+    /// They are the ones whose templates match equally well, and the <see cref="TemplatePattern.GetGrants">grants</see>
+    /// of each. A URL that names one of them does not select it, since the shared text itself can hold that URL.
+    /// Strict matching keeps the list only when the templates that match strictly name every license of it, because
+    /// a shorter list would be another answer. It overwrites <paramref name="foldedText"/>, so no comparison may follow.
+    /// </remarks>
+    private bool TryListShared(int best, List<int>? tied, ReadOnlySpan<char> text, Span<char> foldedText, ref string licenseId, ref SpdxLicenseTextMatchKind kind)
+    {
+        var licenseIds = new SortedSet<string>(StringComparer.Ordinal);
+        Add(licenseIds, best);
+        foreach (var index in tied ?? []) Add(licenseIds, index);
+
+        var named = string.Empty;
+        if (licenseIndex is not null && (!TryMatchDeclaredUrls(text, ref named) || (named.Length != 0 && !licenseIds.Contains(named)))) return false;
+
+        if (strict)
+        {
+            SpdxLicenseTemplateProgram.Fold(text, foldedText, strict: true);
+            var strictIds = new SortedSet<string>(StringComparer.Ordinal);
+            if (patterns[best].IsStrictMatch(foldedText, templateBytes)) Add(strictIds, best);
+            foreach (var index in tied ?? [])
+            {
+                if (patterns[index].IsStrictMatch(foldedText, templateBytes)) Add(strictIds, index);
+            }
+
+            if (!strictIds.SetEquals(licenseIds)) return false;
+        }
+
+        licenseId = string.Join("; ", licenseIds);
+        kind = SpdxLicenseTextMatchKind.SharedTemplate;
+        return true;
+
+        void Add(SortedSet<string> ids, int index)
+        {
+            var grants = patterns[index].GetGrants(patterns);
+            if (grants.Length == 0) ids.Add(patterns[index].LicenseId);
+            else ids.UnionWith(grants);
         }
     }
 
@@ -396,10 +457,10 @@ public sealed class SpdxLicenseTextMatcher
     /// <remarks>
     /// A template whose variable accepts arbitrary text also accepts a longer license that ends in its own
     /// text. The longer license's template requires that text, so it explains more of the document. Two
-    /// matching templates that require the same amount leave the document unresolved.
+    /// matching templates that require the same amount are both kept, and <see cref="IsOneText"/> compares what they require.
     /// </remarks>
     /// <returns><see langword="false" /> when the work limit was spent, which resolves nothing.</returns>
-    private bool TryConsider(int patternIndex, ReadOnlySpan<char> foldedText, ref int best, ref bool tied)
+    private bool TryConsider(int patternIndex, ReadOnlySpan<char> foldedText, ref int best, ref List<int>? tied)
     {
         var pattern = patterns[patternIndex];
         var matched = pattern.IsMatch(foldedText, templateBytes, contained: false, out var exhausted);
@@ -408,11 +469,28 @@ public sealed class SpdxLicenseTextMatcher
         if (best < 0 || pattern.RequiredLength > patterns[best].RequiredLength)
         {
             best = patternIndex;
-            tied = false;
+            tied = null;
         }
         else if (pattern.RequiredLength == patterns[best].RequiredLength)
         {
-            tied = true;
+            (tied ??= []).Add(patternIndex);
+        }
+
+        return true;
+    }
+
+    /// <summary>Tests whether the matching templates that require the same amount of text require the same text.</summary>
+    /// <remarks>
+    /// Only then do their licenses share a text. Templates of two licenses can require the same amount by chance and
+    /// both match a document that joins the two texts, each through a variable that accepts the other.
+    /// </remarks>
+    private bool IsOneText(int best, List<int>? tied)
+    {
+        if (tied is null) return true;
+        var required = patterns[best].GetRequiredWords(templateBytes);
+        foreach (var index in tied)
+        {
+            if (!required.AsSpan().SequenceEqual(patterns[index].GetRequiredWords(templateBytes))) return false;
         }
 
         return true;
@@ -424,7 +502,7 @@ public sealed class SpdxLicenseTextMatcher
     /// names neither alone. Only a document long enough to hold both required texts is examined, because a
     /// license whose own text includes a shorter license would otherwise never resolve.
     /// </remarks>
-    private bool HoldsAnotherLicenseText(int best, bool[] candidates, ReadOnlySpan<char> foldedText)
+    private bool HoldsAnotherLicenseText(int best, List<int>? tied, bool[] candidates, ReadOnlySpan<char> foldedText)
     {
         // Each count sees room that the other misses: one when the document writes marks in another way than the
         // templates, the other when its marks make up for an equivalent word that is shorter than the template's.
@@ -433,7 +511,7 @@ public sealed class SpdxLicenseTextMatcher
         var remainingUnmarked = length - SpdxLicenseTemplateProgram.CountMarks(foldedText) - patterns[best].RequiredUnmarkedLength;
         for (var index = 0; index < patterns.Length; index++)
         {
-            if (index == best || !candidates[index]) continue;
+            if (index == best || !candidates[index] || tied?.Contains(index) == true) continue;
             if (patterns[index].RequiredLength > remaining && patterns[index].RequiredUnmarkedLength > remainingUnmarked) continue;
             if (patterns[index].IsMatch(foldedText, templateBytes, contained: true, out var exhausted) || exhausted) return true;
         }
@@ -589,6 +667,8 @@ public sealed class SpdxLicenseTextMatcher
         private SpdxLicenseTemplateProgram? containedProgram;
         private SpdxLicenseTemplateProgram? strictProgram;
         private ulong[]? ownRuns;
+        private ulong[]? requiredWords;
+        private string[]? grants;
 
         public TemplatePattern(string licenseId, string template, RequiredAnchors anchors)
         {
@@ -615,6 +695,32 @@ public sealed class SpdxLicenseTextMatcher
         /// <summary>Gets the required length without the marks a document may write in another way.</summary>
         public int RequiredUnmarkedLength { get; }
 
+        /// <summary>Gets the <c>-only</c> and <c>-or-later</c> identifiers of a GNU license text, or nothing for any other text.</summary>
+        /// <remarks>
+        /// The two differ in what the author grants, which the text does not state. Their templates still differ in
+        /// the optional appendix, so a document can match one of them alone. The deprecated <c>GPL-2.0</c> and
+        /// <c>GPL-2.0+</c> are the same two grants.
+        /// </remarks>
+        public string[] GetGrants(TemplatePattern[] patterns)
+        {
+            var current = Volatile.Read(ref grants);
+            if (current is not null) return current;
+            var created = FindGrants(patterns);
+            return Interlocked.CompareExchange(ref grants, created, null) ?? created;
+        }
+
+        private string[] FindGrants(TemplatePattern[] patterns)
+        {
+            var text = LicenseId.EndsWith("-only", StringComparison.Ordinal) ? LicenseId[..^"-only".Length]
+                : LicenseId.EndsWith("-or-later", StringComparison.Ordinal) ? LicenseId[..^"-or-later".Length]
+                : LicenseId.TrimEnd('+');
+            var only = text + "-only";
+            var orLater = text + "-or-later";
+            return Array.Exists(patterns, pattern => pattern.LicenseId == only) && Array.Exists(patterns, pattern => pattern.LicenseId == orLater)
+                ? [only, orLater]
+                : [];
+        }
+
         /// <summary>Reads the template's words as <see cref="SpdxLicenseTemplateProgram.ReadWords"/> does.</summary>
         public void ReadWords(byte[]? templateBytes, bool acrossRules, List<ulong> words)
         {
@@ -634,6 +740,17 @@ public sealed class SpdxLicenseTextMatcher
             {
                 ArrayPool<char>.Shared.Return(rented);
             }
+        }
+
+        /// <summary>Gets the words the template requires outside optional rules and variables, in order, read on first use.</summary>
+        public ulong[] GetRequiredWords(byte[]? templateBytes)
+        {
+            var current = Volatile.Read(ref requiredWords);
+            if (current is not null) return current;
+            var words = new List<ulong>();
+            SpdxLicenseTemplateProgram.ReadRequiredWords(template ?? StrictUtf8.GetString(templateBytes!.AsSpan(templateOffset, templateLength)), words);
+            var created = words.ToArray();
+            return Interlocked.CompareExchange(ref requiredWords, created, null) ?? created;
         }
 
         /// <summary>Gets the runs of words that tie a document's words to this template, read on first use.</summary>

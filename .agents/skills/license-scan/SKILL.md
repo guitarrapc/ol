@@ -102,6 +102,8 @@ In Markdown output, read the `Violations` summary first. It groups violations by
 
 A component can ship a license text ol could not identify, and still pass on its declared license. `check` counts these as `With an unidentified license document`; `--verbose` and the scan report's `Unidentified license documents` section list them. The result does not change, because ol cannot tell whether such a document restates the declared license or holds a different one. Open the document when it is new or the package matters.
 
+A `conflict` that shows several identifiers separated by `;`, such as `ISC, GPL-3.0-only; GPL-3.0-or-later (?)`, means Ol read a document of the package that holds that license text, and the other evidence resolved an expression that names none of those identifiers. Open the document the `shared-text` candidate names before deciding.
+
 `--allow-dev-licenses` relaxes only components a resolver proved development-only. An input that determines no usage — an SBOM, Yarn, NuGet, Go, pip, Bundler — abstains rather than cancelling that proof, but a component no input classified stays unknown and is never relaxed.
 
 ## Policy and baseline

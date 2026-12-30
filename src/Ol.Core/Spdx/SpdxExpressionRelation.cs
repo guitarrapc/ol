@@ -83,6 +83,46 @@ internal static class SpdxExpressionRelation
         return false;
     }
 
+    /// <summary>
+    /// Reports whether an expression names a license whose text is the one shared by several identifiers.
+    /// </summary>
+    /// <param name="expression">The normalized expression.</param>
+    /// <param name="sharedText">The identifiers that share the text, separated by <c>; </c>.</param>
+    /// <remarks>
+    /// An exception adds a permission to the text it modifies, so an expression that states one still names the
+    /// text. The deprecated GNU identifiers name the text of the current ones.
+    /// </remarks>
+    public static bool NamesSharedText(ReadOnlySpan<byte> expression, ReadOnlySpan<byte> sharedText)
+    {
+        var remainder = expression;
+        while (!remainder.IsEmpty)
+        {
+            var license = TakeLicense(ref remainder);
+            foreach (var range in sharedText.Split("; "u8))
+            {
+                if (IsLicenseOfText(license, sharedText[range])) return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsLicenseOfText(ReadOnlySpan<byte> license, ReadOnlySpan<byte> sharing)
+    {
+        var exception = license.IndexOf(" WITH "u8);
+        // Ol accepts and keeps parentheses around the license before WITH.
+        if (exception >= 0) license = Unwrap(license[..exception]);
+        if (license.SequenceEqual(sharing)) return true;
+        if (!sharing.EndsWith("-only"u8)) return false;
+
+        // GPL-3.0-only is the text GPL-3.0, which the deprecated GPL-3.0, GPL-3.0+ and GPL-3.0-with-...-exception name.
+        var text = sharing[..^"-only"u8.Length];
+        if (license.StartsWith(text) && (license[text.Length..] is [] or [(byte)'+'] || license[text.Length..].StartsWith("-with-"u8))) return true;
+
+        // The LGPL-3.0 text incorporates the GPL-3.0 text, and GNU asks authors to ship both.
+        return text.SequenceEqual("GPL-3.0"u8) && license.StartsWith("LGPL-3.0"u8);
+    }
+
     private static bool ContainsDisjunct(ReadOnlySpan<byte> expression, ReadOnlySpan<byte> disjunct)
     {
         var remainder = expression;

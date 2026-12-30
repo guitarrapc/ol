@@ -331,16 +331,41 @@ public sealed class ListedLicenseTests
         await Assert.That(hidden).IsEmpty();
     }
 
-    // Two detections that contradict each other are a conflict beside a listing, as they are without one.
+    // Two detections that contradict each other stay a conflict beside a listing. Other evidence resolves that only
+    // when it accounts for both, not when each of them covers it.
     [Test]
-    public async Task Merge_DetectionsThatDisagreeBesideAListing_AreAConflict()
+    [Arguments(null, "id:MIT", "id:ISC", LicenseStatus.Conflict)]
+    [Arguments(null, "id:MIT", "id:MIT", LicenseStatus.Ambiguous)]
+    [Arguments("MIT", "expression:MIT OR ISC", "expression:MIT AND ISC", LicenseStatus.Conflict)]
+    [Arguments("MIT", "expression:MIT OR SSPL-1.0", "expression:MIT OR Apache-2.0", LicenseStatus.Conflict)]
+    [Arguments("MIT", "expression:MIT OR ISC", "expression:MIT OR ISC", LicenseStatus.Ambiguous)]
+    [Arguments("MIT", "expression:MIT OR ISC", "expression:MIT OR ISC OR Apache-2.0", LicenseStatus.Ambiguous)]
+    [Arguments("MIT OR ISC", "id:MIT", "id:ISC", LicenseStatus.Matched)]
+    [Arguments("MIT OR ISC", "expression:MIT OR ISC", "expression:MIT AND ISC", LicenseStatus.Conflict)]
+    public async Task Merge_DetectionsBesideAListing_HaveToAgreeWithEachOther(string? other, string first, string second, LicenseStatus expected)
     {
-        var first = Scan("id:MIT|id:ISC", "id:MIT");
-        var second = Scan("id:MIT|id:ISC", "id:ISC");
+        var one = Scan("id:MIT|id:ISC", first);
+        var two = Scan("id:MIT|id:ISC", second);
+        foreach (var merged in new[] { Merge(one, two), Merge(two, one) })
+        {
+            var component = other is null ? merged : LicenseReconciler.AddCandidate(merged, LicenseCandidateFactory.Create(LicenseCandidateSource.PackageRegistry, LicenseCandidateKind.License, Encoding.UTF8.GetBytes(other), Spdx));
 
-        await Assert.That(Merge(first, second).Status).IsEqualTo(LicenseStatus.Conflict);
-        await Assert.That(Merge(second, first).Status).IsEqualTo(LicenseStatus.Conflict);
-        await Assert.That(Merge(first, first).Status).IsEqualTo(LicenseStatus.Ambiguous);
+            await Assert.That(component.Status).IsEqualTo(expected);
+        }
+    }
+
+    // A detection beside a listing resolves nothing, but the text in the package still contradicts it.
+    [Test]
+    [Arguments("id:MIT", LicenseStatus.Conflict)]
+    [Arguments("id:GPL-3.0-only", LicenseStatus.Ambiguous)]
+    public async Task Reconcile_DetectionBesideAListing_IsStillComparedWithASharedText(string detected, LicenseStatus expected)
+    {
+        var set = Utf8Slice.FromString("GPL-3.0-only; GPL-3.0-or-later");
+        var component = LicenseReconciler.AddCandidate(
+            Scan("id:MIT|id:GPL-3.0-only", detected),
+            new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.SharedText, set, set, LicenseStatus.Ambiguous, false, LicenseCandidateWarnings.None, default));
+
+        await Assert.That(component.Status).IsEqualTo(expected);
     }
 
     // The expression that accounts for the others can come first, between them, or last.
@@ -394,7 +419,7 @@ public sealed class ListedLicenseTests
         (string Declared, string Detected)[] both =
         [
             ("id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("id:SSPL-1.0", "expression:MIT AND SSPL-1.0"), ("expression:MIT OR SSPL-1.0", "id:MIT"), ("id:MIT", "id:SSPL-1.0"),
-            ("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("id:MIT|id:SSPL-1.0", "id:Apache-2.0"), ("name:Example License", "id:MIT"), ("id:MIT", "id:MIT|id:SSPL-1.0"),
+            ("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("id:MIT|id:SSPL-1.0", "id:Apache-2.0"), ("id:MIT|id:SSPL-1.0", "expression:MIT AND SSPL-1.0"), ("id:MIT|id:SSPL-1.0", "expression:MIT OR Apache-2.0"), ("name:Example License", "id:MIT"), ("id:MIT", "id:MIT|id:SSPL-1.0"),
         ];
         var scanned = rows.Select(static row => Scan(row, null)).Concat(rows.Select(static row => Scan(null, row))).Concat(both.Select(static row => Scan(row.Declared, row.Detected))).ToArray();
         var differences = new List<string>();

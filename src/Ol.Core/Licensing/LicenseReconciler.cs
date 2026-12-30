@@ -52,9 +52,6 @@ public static class LicenseReconciler
                 candidateWarnings |= candidate.Warnings;
                 switch (candidate.Status)
                 {
-                    case LicenseStatus.Matched when hasDeclaration && IsDetection(candidate):
-                        // Compared below with what the other evidence resolves. It supplies nothing beside a declaration.
-                        break;
                     case LicenseStatus.Matched:
                         matchedCount = AddExpression(matched, matchedCount, candidate.Normalized);
                         break;
@@ -71,10 +68,31 @@ public static class LicenseReconciler
                 }
             }
 
-            if (matchedCount == 0 && hasDeclaration) matchedCount = AddDisagreeingDetections(component, matched);
+            // Every claim, detections included, has to agree before a detection is set aside. Beside a declaration that
+            // Ol read, the result is then what the other evidence states, never what the detections add to it.
+            var agreed = default(Utf8Slice);
+            if (matchedCount == 1 && hasDeclaration)
+            {
+                agreed = matched[0];
+                matchedCount = AddStatedExpressions(component, matched);
+                if (matchedCount == 0 && !FindContradictingText(component, agreed).IsEmpty)
+                {
+                    // The detections resolve nothing, but a license text that contradicts them is still a conflict.
+                    matched[0] = agreed;
+                    matchedCount = 1;
+                }
+            }
+
             var contradiction = matchedCount == 1 ? FindContradictingText(component, matched[0]) : default;
             var isOpenListing = matchedCount == 1 && HoldsOpenListedLicense(component, matched[0]);
-            if (contradiction.IsEmpty && hasDeclaration && matchedCount == 1) contradiction = FindUnstatedDetection(component, matched[0], isOpenListing && !hasSingleDeclaration);
+            // The agreed expression says more than the other evidence only because of a detection. An open listing can still
+            // mean that, unless a single declaration already said otherwise.
+            if (matchedCount == 1 && contradiction.IsEmpty && !agreed.IsEmpty && (hasSingleDeclaration || !isOpenListing)
+                && !SpdxExpressionRelation.IsAccountedFor(agreed.Span, matched[0].Span))
+            {
+                contradiction = agreed;
+            }
+
             var (license, status) = matchedCount switch
             {
                 1 when !contradiction.IsEmpty => (LicenseText.Conflict(matched[0], contradiction), LicenseStatus.Conflict),
@@ -195,8 +213,6 @@ public static class LicenseReconciler
         return default;
     }
 
-    private static bool IsDetection(in LicenseCandidate candidate) => candidate.Evidence.SbomField == SbomLicenseField.CycloneDxEvidenceLicenses;
-
     /// <summary>Tests whether an SBOM declares a license that Ol read, in a listing or as a single expression.</summary>
     private static (bool HasDeclaration, bool HasSingle) FindReadDeclaration(in ScanComponent component)
     {
@@ -212,45 +228,25 @@ public static class LicenseReconciler
         return (isListed, false);
     }
 
-    /// <summary>Finds a detection that <paramref name="expression"/>, which others stated, does not account for.</summary>
-    /// <param name="component">The component that holds the detections.</param>
-    /// <param name="expression">What the other evidence resolves.</param>
-    /// <param name="isListingOpen">
-    /// Whether the only declarations are listings and one stays open. A detection that covers the expression can then
-    /// be how the entries relate, so it leaves the listing open. One that says something else is still a contradiction.
-    /// </param>
+    /// <summary>Records the expressions that anything other than a detection states.</summary>
     /// <remarks>
     /// The observed licenses contract in spdx.md. The SBOM reader applies it to one component. A merge reads every
     /// candidate again, and treating the detection as one more source let a package that declares SSPL-1.0 pass as
-    /// MIT OR SSPL-1.0 because its producer detected that. An open listing in another row explains nothing about a
-    /// single declaration and its detection, so it does not hide their contradiction.
+    /// MIT OR SSPL-1.0 because its producer detected that.
     /// </remarks>
-    private static Utf8Slice FindUnstatedDetection(in ScanComponent component, Utf8Slice expression, bool isListingOpen)
-    {
-        for (var i = 0; i < component.CandidateCount; i++)
-        {
-            var candidate = component.GetCandidate(i);
-            if (candidate.Status != LicenseStatus.Matched || !IsDetection(candidate)) continue;
-            if (SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span)) continue;
-            if (isListingOpen && SpdxExpressionRelation.IsAccountedFor(expression.Span, candidate.Normalized.Span)) continue;
-            return candidate.Normalized;
-        }
-
-        return default;
-    }
-
-    /// <summary>Records the detections of a component that nothing else resolves, when they contradict each other.</summary>
-    /// <returns>The number of expressions, or zero when the detections agree. They resolve nothing then.</returns>
-    private static int AddDisagreeingDetections(in ScanComponent component, Span<Utf8Slice> matched)
+    private static int AddStatedExpressions(in ScanComponent component, Span<Utf8Slice> stated)
     {
         var count = 0;
         for (var i = 0; i < component.CandidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
-            if (candidate.Status == LicenseStatus.Matched && IsDetection(candidate)) count = AddExpression(matched, count, candidate.Normalized);
+            if (candidate.Status == LicenseStatus.Matched && candidate.Evidence.SbomField != SbomLicenseField.CycloneDxEvidenceLicenses)
+            {
+                count = AddExpression(stated, count, candidate.Normalized);
+            }
         }
 
-        return count > 1 ? count : 0;
+        return count;
     }
 
     /// <summary>

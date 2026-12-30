@@ -52,25 +52,7 @@ public static class LicenseReconciler
                 switch (candidate.Status)
                 {
                     case LicenseStatus.Matched:
-                        var combined = false;
-                        for (var matchedIndex = 0; matchedIndex < matchedCount; matchedIndex++)
-                        {
-                            if (!TryCombine(matched[matchedIndex], candidate.Normalized, out var kept))
-                            {
-                                continue;
-                            }
-
-                            matched[matchedIndex] = kept;
-                            combined = true;
-                            break;
-                        }
-
-                        if (!combined)
-                        {
-                            matched[matchedCount] = candidate.Normalized;
-                            matchedCount++;
-                        }
-
+                        matchedCount = AddExpression(matched, matchedCount, candidate.Normalized);
                         break;
                     case LicenseStatus.Invalid:
                         hasInvalid = true;
@@ -103,7 +85,7 @@ public static class LicenseReconciler
         }
         finally
         {
-            Array.Clear(matched, 0, matchedCount);
+            Array.Clear(matched, 0, component.CandidateCount);
             ArrayPool<Utf8Slice>.Shared.Return(matched);
         }
     }
@@ -242,40 +224,44 @@ public static class LicenseReconciler
     }
 
     /// <summary>
-    /// Combines two valid expressions when neither withdraws what the other states.
+    /// Adds a valid expression to the ones that no other accounts for.
     /// </summary>
-    /// <param name="kept">The expression that drops no option and no obligation either source stated.</param>
-    /// <returns><see langword="true"/> when the two do not disagree.</returns>
+    /// <param name="kept">The expressions recorded so far. None accounts for another.</param>
+    /// <param name="count">The number of expressions in <paramref name="kept"/>.</param>
+    /// <param name="candidate">The expression to add.</param>
+    /// <returns>The new number of expressions. More than one means that the sources disagree.</returns>
     /// <remarks>
     /// The relation is defined by <see cref="SpdxExpressionRelation.IsAccountedFor"/>; this decides only
-    /// which of the two survives. The one that accounts for the other is kept, because narrowing to the
+    /// which expressions survive. The one that accounts for another is kept, because narrowing to the
     /// observation would drop a choice nothing withdrew, and widening past the statement would drop a
-    /// term the publisher required. Equal expressions keep the one already recorded, so the reported
-    /// spelling depends on candidate order alone, which is deterministic.
+    /// term the publisher required. It replaces every expression it accounts for, not only the first. Stopping
+    /// there made MIT, SSPL-1.0 and MIT OR SSPL-1.0 a conflict in that order and a match in the reverse one.
+    /// Expressions that account for each other keep the one already recorded, so the reported spelling
+    /// depends on candidate order alone, which is deterministic.
     /// </remarks>
-    private static bool TryCombine(Utf8Slice existing, Utf8Slice candidate, out Utf8Slice kept)
+    private static int AddExpression(Span<Utf8Slice> kept, int count, Utf8Slice candidate)
     {
-        var existingSpan = existing.Span;
-        var candidateSpan = candidate.Span;
-        if (existingSpan.SequenceEqual(candidateSpan))
+        for (var i = 0; i < count; i++)
         {
-            kept = existing;
-            return true;
+            if (SpdxExpressionRelation.IsAccountedFor(candidate.Span, kept[i].Span)) return count;
         }
 
-        if (SpdxExpressionRelation.IsAccountedFor(candidateSpan, existingSpan))
+        var remaining = 0;
+        var isAdded = false;
+        for (var i = 0; i < count; i++)
         {
-            kept = existing;
-            return true;
+            var existing = kept[i];
+            if (SpdxExpressionRelation.IsAccountedFor(existing.Span, candidate.Span))
+            {
+                if (isAdded) continue;
+                existing = candidate;
+                isAdded = true;
+            }
+
+            kept[remaining++] = existing;
         }
 
-        if (SpdxExpressionRelation.IsAccountedFor(existingSpan, candidateSpan))
-        {
-            kept = candidate;
-            return true;
-        }
-
-        kept = default;
-        return false;
+        if (!isAdded) kept[remaining++] = candidate;
+        return remaining;
     }
 }

@@ -323,6 +323,7 @@ public enum LicenseAcknowledgement : byte
 /// <param name="SourceRepository">Source-repository provenance, when applicable.</param>
 /// <param name="DependencyInput">Resolved dependency-input provenance, when applicable.</param>
 /// <param name="PackageArtifact">Package-artifact document provenance, when applicable.</param>
+/// <param name="IsListed">Whether the SBOM collection that holds the claim lists others beside it. Known only during a scan; a report does not carry it.</param>
 public readonly record struct LicenseEvidence(
     LicenseEvidenceKind Kind,
     SbomLicenseField SbomField = SbomLicenseField.None,
@@ -331,7 +332,8 @@ public readonly record struct LicenseEvidence(
     SourceRepositoryEvidence? SourceRepository = null,
     DependencyInputEvidence? DependencyInput = null,
     DeclaredLicenseReference? DeclaredReference = null,
-    PackageArtifactEvidence? PackageArtifact = null);
+    PackageArtifactEvidence? PackageArtifact = null,
+    bool IsListed = false);
 
 /// <summary>Contains structured provenance for a non-SBOM dependency-input candidate.</summary>
 /// <param name="Format">The stable dependency input format.</param>

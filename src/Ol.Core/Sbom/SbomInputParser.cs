@@ -651,6 +651,7 @@ internal static class SbomInputParser
                 }
             }
 
+            MarkListed(candidateBuffer.AsSpan(0, candidateCount));
             var primaryCandidate = candidateCount == 0 ? default : candidateBuffer[0];
             var additionalCandidates = candidateCount < 2 ? [] : candidateBuffer.AsSpan(1, candidateCount - 1).ToArray();
             if (validCount == 1 && unreadValue.IsEmpty)
@@ -673,7 +674,7 @@ internal static class SbomInputParser
                     Demote(ref additionalCandidates[i]);
                 }
 
-                return (secondValue.IsEmpty ? firstValue : LicenseReconciler.DisplayClaims(firstValue, primaryCandidate, additionalCandidates), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
+                return (secondValue.IsEmpty ? firstValue : LicenseReconciler.DisplayClaims(firstValue, false, primaryCandidate, additionalCandidates), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
             }
 
             if (invalidCount > 0)
@@ -692,6 +693,28 @@ internal static class SbomInputParser
         {
             ArrayPool<LicenseCandidate>.Shared.Return(candidateBuffer, clearArray: true);
         }
+    }
+
+    /// <summary>Records on each entry that counts as a license of the collection that another one does too.</summary>
+    /// <remarks>
+    /// Rows that share a purl are merged into one component, in input order. Only the collection knows which entries
+    /// were listed together, so the fact is kept on the entry rather than worked out from the merged component.
+    /// </remarks>
+    private static void MarkListed(Span<LicenseCandidate> entries)
+    {
+        var count = 0;
+        foreach (ref readonly var entry in entries)
+        {
+            if (Counts(entry)) count++;
+        }
+
+        if (count < 2) return;
+        foreach (ref var entry in entries)
+        {
+            if (Counts(entry)) entry = entry with { Evidence = entry.Evidence with { IsListed = true } };
+        }
+
+        static bool Counts(in LicenseCandidate entry) => !entry.Normalized.IsEmpty && !PyPiLicenseClassifier.IsOsiApproved(entry.Raw.Span);
     }
 
     /// <summary>Marks a resolved entry as unresolved because the collection it belongs to is.</summary>

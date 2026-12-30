@@ -969,10 +969,12 @@ public static class ScanReportReader
         var documentDeclaredPath = string.Empty;
         var documentOrigin = PackageArtifactOrigin.Package;
         var declared = false;
+        var field = string.Empty;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
             if (reader.ValueTextEquals("type"u8)) kind = ParseEvidenceKind(ReadString(ref reader));
+            else if (reader.ValueTextEquals("field"u8)) field = ReadString(ref reader);
             else if (reader.ValueTextEquals("declaredLicenseReferenceKind"u8))
             {
                 declared = true;
@@ -1006,10 +1008,20 @@ public static class ScanReportReader
 
         return new LicenseEvidence(
             kind,
+            SbomField: kind == LicenseEvidenceKind.Sbom ? ParseSbomField(field) : SbomLicenseField.None,
             SourceRepository: sourceRepository,
             DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
             PackageArtifact: packageArtifact);
     }
+
+    private static SbomLicenseField ParseSbomField(string value) => value switch
+    {
+        "licenses" => SbomLicenseField.CycloneDxLicenses,
+        "evidence.licenses" => SbomLicenseField.CycloneDxEvidenceLicenses,
+        "licenseDeclared" => SbomLicenseField.SpdxLicenseDeclared,
+        "licenseConcluded" => SbomLicenseField.SpdxLicenseConcluded,
+        _ => SbomLicenseField.None,
+    };
 
     private static LicenseEvidenceKind ParseEvidenceKind(string value) => value switch
     {

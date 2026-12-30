@@ -1,5 +1,4 @@
 ﻿using System.Buffers;
-using Ol.Core.PackageManagers;
 using Ol.Core.Spdx;
 
 namespace Ol.Core.Licensing;
@@ -89,13 +88,13 @@ public static class LicenseReconciler
             var (license, status) = matchedCount switch
             {
                 1 when !contradiction.IsEmpty => (LicenseText.Conflict(matched[0], contradiction), LicenseStatus.Conflict),
-                1 when isOpenListing => (DisplayClaims(matched[0], component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
+                1 when isOpenListing => (DisplayClaims(matched[0], false, component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
                 1 => (matched[0], LicenseStatus.Matched),
                 > 1 => (LicenseText.Conflict(matched[0], matched[1]), LicenseStatus.Conflict),
                 // A text Ol read outranks a claim it could not read, as a single matched text does.
-                _ when sharedText is { } value => (DisplayClaims(value.Normalized, component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
-                _ when invalid is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Invalid),
-                _ when ambiguous is { } value => (LicenseText.WithUncertainty(value.Raw), LicenseStatus.Ambiguous),
+                _ when sharedText is { } value => (DisplayClaims(value.Normalized, true, component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
+                _ when invalid is { } value => (DisplayUnresolved(value, component), LicenseStatus.Invalid),
+                _ when ambiguous is { } value => (DisplayUnresolved(value, component), LicenseStatus.Ambiguous),
                 _ when hasError => (default(Utf8Slice), LicenseStatus.Error),
                 _ => (default(Utf8Slice), LicenseStatus.Unknown),
             };
@@ -115,23 +114,43 @@ public static class LicenseReconciler
     /// licenses the allow-list may hold. A claim of the license or of one of the text's own identifiers adds nothing. Ol writes a set of licenses
     /// with <c>;</c> and policy reads it, but not free text with the same spelling, so that is shown as a quotation.
     /// </remarks>
-    internal static Utf8Slice DisplayClaims(Utf8Slice first, in LicenseCandidate primary, ReadOnlySpan<LicenseCandidate> additional)
+    /// <param name="first">The value to show first.</param>
+    /// <param name="isSet">Whether <paramref name="first"/> is a set of licenses that Ol wrote.</param>
+    /// <param name="primary">The first candidate of the component.</param>
+    /// <param name="additional">The other candidates of the component.</param>
+    internal static Utf8Slice DisplayClaims(Utf8Slice first, bool isSet, in LicenseCandidate primary, ReadOnlySpan<LicenseCandidate> additional)
     {
         var shown = new List<Utf8Slice> { first };
         HashSet<Utf8Slice>? seen = null;
         for (var i = -1; i < additional.Length; i++)
         {
             var candidate = i < 0 ? primary : additional[i];
-            var claim = candidate.Normalized;
-            if (claim.IsEmpty || claim.Equals(first) && IsSet(candidate) || IsMember(claim.Span, first.Span)) continue;
-            if (!IsSet(candidate) && claim.Span.Contains((byte)';')) claim = Utf8Slice.FromString($"stated as \"{claim}\"");
+            if (candidate.Normalized.IsEmpty) continue;
+            var claim = ShowClaim(candidate);
+            if (claim.Equals(first) || isSet && IsMember(claim.Span, first.Span)) continue;
             if ((seen ??= []).Add(claim)) shown.Add(claim);
         }
 
         return LicenseText.WithUncertainty(shown);
-
-        static bool IsSet(in LicenseCandidate candidate) => candidate.Kind is LicenseCandidateKind.SharedText or LicenseCandidateKind.LicenseSet;
     }
+
+    /// <summary>Shows the claims of a component when none of them resolves a license.</summary>
+    /// <remarks>A value that is the only one stated is shown as the source wrote it.</remarks>
+    private static Utf8Slice DisplayUnresolved(in LicenseCandidate first, in ScanComponent component)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var claim = component.GetCandidate(i).Normalized;
+            if (!claim.IsEmpty && !claim.Equals(first.Normalized)) return DisplayClaims(ShowClaim(first), IsSet(first), component.PrimaryCandidate, component.AdditionalCandidates);
+        }
+
+        return LicenseText.WithUncertainty(first.Raw);
+    }
+
+    private static Utf8Slice ShowClaim(in LicenseCandidate candidate)
+        => !IsSet(candidate) && candidate.Normalized.Span.Contains((byte)';') ? Utf8Slice.FromString($"stated as \"{candidate.Normalized}\"") : candidate.Normalized;
+
+    private static bool IsSet(in LicenseCandidate candidate) => candidate.Kind is LicenseCandidateKind.SharedText or LicenseCandidateKind.LicenseSet;
 
     private static bool IsMember(ReadOnlySpan<byte> license, ReadOnlySpan<byte> sharedText)
     {
@@ -174,28 +193,25 @@ public static class LicenseReconciler
     /// Evidence that identifies one entry does not say that the others do not apply. Resolving the component to
     /// that entry let one that lists MIT and SSPL-1.0 pass as MIT as soon as an MIT text was read. An expression
     /// that names every entry states how they relate, so it does resolve. A detected listing is no claim beside
-    /// a declaration, as spdx.md states for observed licenses.
+    /// a declaration of the expression, as spdx.md states for observed licenses. The entries of several SBOM rows can
+    /// be merged in any order, so no answer here depends on which entry comes first.
     /// </remarks>
     private static bool HoldsOpenListedLicense(in ScanComponent component, Utf8Slice expression)
     {
-        var field = SbomLicenseField.None;
-        var count = 0;
-        var open = false;
+        var isDeclared = false;
+        var hasOpenDetection = false;
         for (var i = 0; i < component.CandidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
-            var candidateField = candidate.Evidence.SbomField;
-            if (candidate.Normalized.IsEmpty || candidateField is not (SbomLicenseField.CycloneDxLicenses or SbomLicenseField.CycloneDxEvidenceLicenses)) continue;
-            // A classifier usually repeats the license field of the same Python package. The two are not compared.
-            if (PyPiLicenseClassifier.IsOsiApproved(candidate.Raw.Span)) continue;
-            // The parser records the declared licenses before the detected ones.
-            if (field == SbomLicenseField.None) field = candidateField;
-            if (candidateField != field) continue;
-            count++;
-            open |= !SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span);
+            var isDeclaration = candidate.Evidence.SbomField == SbomLicenseField.CycloneDxLicenses;
+            if (candidate.Normalized.IsEmpty || !isDeclaration && !candidate.Evidence.IsListed) continue;
+            if (SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span)) isDeclared |= isDeclaration;
+            else if (!candidate.Evidence.IsListed) continue;
+            else if (isDeclaration) return true;
+            else hasOpenDetection = true;
         }
 
-        return count > 1 && open;
+        return hasOpenDetection && !isDeclared;
     }
 
     /// <summary>

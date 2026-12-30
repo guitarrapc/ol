@@ -276,6 +276,7 @@ public sealed class ListedLicenseTests
     [Arguments("id:MIT", "expression:MIT OR SSPL-1.0", "id:MIT", LicenseStatus.Conflict, 1)]
     [Arguments("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0", null, LicenseStatus.Ambiguous, 1)]
     [Arguments("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0", "id:MIT", LicenseStatus.Ambiguous, 1)]
+    [Arguments("id:MIT|id:ISC", "id:Apache-2.0", "id:MIT", LicenseStatus.Conflict, 1)]
     // The declaration, or another source, accounts for the detection.
     [Arguments("expression:MIT OR SSPL-1.0", "id:MIT", "id:MIT", LicenseStatus.Matched, 0)]
     [Arguments("id:SSPL-1.0", "id:MIT", "expression:MIT OR SSPL-1.0", LicenseStatus.Matched, 0)]
@@ -298,6 +299,48 @@ public sealed class ListedLicenseTests
             await Assert.That(component.Status).IsEqualTo(expected);
             await Assert.That(Violations(component, "MIT")).IsEqualTo(violations);
         }
+    }
+
+    // A listing in another row explains nothing about a declaration and the detection beside it.
+    [Test]
+    public async Task Merge_ListingBesideAContradiction_NeverHidesIt()
+    {
+        string[] licenses = ["id:MIT", "id:ISC", "id:Apache-2.0", "expression:MIT OR SSPL-1.0", "expression:MIT AND ISC"];
+        string?[] detections = [null, .. licenses, "id:MIT|id:ISC"];
+        var hidden = new List<string>();
+        var contradictions = 0;
+        foreach (var declared in licenses)
+        {
+            foreach (var detected in licenses)
+            {
+                var row = Scan(declared, detected);
+                if (row.Status != LicenseStatus.Conflict) continue;
+                contradictions++;
+                foreach (var listed in detections)
+                {
+                    var listing = Scan("id:MIT|id:ISC", listed);
+                    foreach (var component in new[] { Merge(row, listing), Merge(listing, row) })
+                    {
+                        if (component.Status != LicenseStatus.Conflict || Violations(component, "MIT", "ISC", "Apache-2.0", "SSPL-1.0") != 1) hidden.Add($"{declared}, {detected}, {listed}: {component.Status}");
+                    }
+                }
+            }
+        }
+
+        await Assert.That(contradictions).IsGreaterThan(10);
+        await Assert.That(hidden).IsEmpty();
+    }
+
+    // Two detections that contradict each other are a conflict beside a listing, as they are without one.
+    [Test]
+    public async Task Merge_DetectionsThatDisagreeBesideAListing_AreAConflict()
+    {
+        var first = Scan("id:MIT|id:ISC", "id:MIT");
+        var second = Scan("id:MIT|id:ISC", "id:ISC");
+
+        await Assert.That(Merge(first, second).Status).IsEqualTo(LicenseStatus.Conflict);
+        await Assert.That(Merge(second, first).Status).IsEqualTo(LicenseStatus.Conflict);
+        await Assert.That(Merge(first, first).Status).IsEqualTo(LicenseStatus.Ambiguous);
     }
 
     // The expression that accounts for the others can come first, between them, or last.
@@ -351,7 +394,7 @@ public sealed class ListedLicenseTests
         (string Declared, string Detected)[] both =
         [
             ("id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("id:SSPL-1.0", "expression:MIT AND SSPL-1.0"), ("expression:MIT OR SSPL-1.0", "id:MIT"), ("id:MIT", "id:SSPL-1.0"),
-            ("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("name:Example License", "id:MIT"), ("id:MIT", "id:MIT|id:SSPL-1.0"),
+            ("id:MIT|id:SSPL-1.0", "expression:MIT OR SSPL-1.0"), ("id:MIT|id:SSPL-1.0", "id:Apache-2.0"), ("name:Example License", "id:MIT"), ("id:MIT", "id:MIT|id:SSPL-1.0"),
         ];
         var scanned = rows.Select(static row => Scan(row, null)).Concat(rows.Select(static row => Scan(null, row))).Concat(both.Select(static row => Scan(row.Declared, row.Detected))).ToArray();
         var differences = new List<string>();

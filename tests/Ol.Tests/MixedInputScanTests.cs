@@ -38,6 +38,11 @@ public sealed class MixedInputScanTests
     [Arguments("""{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", """{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", "SSPL-1.0, LicenseRef-Commercial, MIT (?)", 2)]
     [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: MIT License"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: MIT License (?)", 0)]
     [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: GNU General Public License v3 (GPLv3) (?)", 2)]
+    // An open listing in one row does not hide the contradiction in another.
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"license": {"id": "Apache-2.0"}} ]} }""", """{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", "MIT, Apache-2.0 (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", """{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"license": {"id": "Apache-2.0"}} ]} }""", "MIT, Apache-2.0 (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"expression": "MIT OR SSPL-1.0"} ]} }""", """{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", "MIT, MIT OR SSPL-1.0 (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", """{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"expression": "MIT OR SSPL-1.0"} ]} }""", "MIT, MIT OR SSPL-1.0 (?)", 2)]
     public async Task Check_WithSbomRowsMergedIntoALockfile_EvaluatesEveryListedLicense(string first, string? second, string license, int expected)
     {
         var directory = Directory.CreateTempSubdirectory("ol-listed-").FullName;

@@ -421,20 +421,23 @@ A CycloneDX collection stays open until an expression accounts for every entry o
 
 An entry Ol cannot read, such as `LicenseRef-Commercial`, counts as a license of the collection, so one readable entry beside it does not resolve the component either. An entry that states nothing, such as `NOASSERTION`, does not count. An entry that is not a valid SPDX expression, such as `MIT OR `, is never compared as one, so an expression from another source does not account for it. An open collection with a readable entry is `ambiguous`; one with none is `invalid` when an entry is a malformed expression.
 
-<a id="contract-license-classifier-repetition"></a>
+<a id="contract-license-repetition"></a>
 
-A generator can write the PyPI classifiers of a package beside its license field, as a second spelling of one declaration: `requests` has `Apache-2.0` and `License :: OSI Approved :: Apache Software License`. A classifier is set aside only when it stands for a license stated beside it:
+An SBOM can write one declaration several times. A generator can put the PyPI classifiers of a package beside its license field: `requests` has `Apache-2.0` and `License :: OSI Approved :: Apache Software License`. A value Ol cannot read is set aside as a repetition only when Ol knows which identifiers it stands for and another claim names one of them:
 
-| License | Classifier | Result |
+| License | Beside it | Result |
 |---|---|---|
-| `MIT` | `MIT License` | `MIT` |
-| `BSD-3-Clause` | `BSD License` | `BSD-3-Clause`. A classifier without a version or variant stands for every identifier of its family. |
-| `GPL-2.0-only` | `GNU General Public License v2 or later (GPLv2+)` | `ambiguous` |
-| `MIT` | `GNU General Public License v3 (GPLv3)` | `ambiguous` |
-| `MIT` | `Other/Proprietary License`, or a classifier Ol does not know | `ambiguous` |
+| `MIT` | `License :: OSI Approved :: MIT License` | `MIT` |
+| `Apache-2.0` | `Apache 2.0` | `Apache-2.0` |
+| `BSD-3-Clause` | `BSD`, or the classifier `BSD License` | `BSD-3-Clause`. A value without a version or variant stands for every identifier of its family. |
+| `GPL-2.0-only` | the classifier `GNU General Public License v2 or later (GPLv2+)` | `ambiguous` |
+| `MIT` | the classifier `GNU General Public License v3 (GPLv3)` | `ambiguous` |
+| `MIT` | `LicenseRef-Commercial`, `License :: Other/Proprietary License`, or any other value Ol does not know | `ambiguous` |
 | `MIT` | `License :: OSI Approved` or `License :: DFSG approved` alone | `MIT`. They name no license. |
 
-The licenses each classifier stands for are a table of Ol's own, because PEP 639 publishes none. The table never resolves a license: a collection that states only classifiers stays unresolved, and `check` fails it. When another source resolves the component, the classifiers of a collection with several entries are compared with that expression in the same way. Policy sets a classifier aside when any claim of the component names a license it stands for, because that claim is evaluated itself. It does not require the two to come from one collection.
+The identifiers are two tables of Ol's own, one of PyPI classifiers and one of common spellings, because no authority publishes them. The tables never resolve a license: a component that states only such values stays unresolved, and `check` fails it.
+
+The rule is the same wherever the values stand. When a text or another source resolves the component, every value of a collection that states several is compared with that expression, so `LicenseRef-Commercial` beside the MIT classifier stays open beside an MIT text. A classifier is compared also when it stands alone in its row, because it names a license. Any other single value that Ol cannot read gives way to a license that another source states. Policy sets a repetition aside when any claim of the component names the license, because that claim is evaluated itself. The members of a set that Ol wrote, such as `MIT; Apache-2.0`, are compared one by one. Beside a [shared text](#contract-spdx-license-text-shared) only a classifier is set aside; a license field such as `GPL` is still evaluated.
 
 The component `warnings` array aggregates candidate warnings. This preserves unknown-like, ambiguous, invalid, and deprecated values for later evidence sources to reconcile in v2 and v3.
 

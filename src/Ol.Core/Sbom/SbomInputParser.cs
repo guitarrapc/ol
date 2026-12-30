@@ -654,53 +654,45 @@ internal static class SbomInputParser
         }
     }
 
-    /// <summary>Records on the entries of a collection that states several licenses how each stands in it.</summary>
+    /// <summary>Records on the entries of a collection what a later evidence source has to account for.</summary>
     /// <returns>Whether the collection states more than one license, so that no entry of it resolves the component.</returns>
     /// <remarks>
     /// Rows that share a purl are merged into one component, in input order. Only the collection knows which entries
     /// were listed together, so the fact is kept on the entry rather than worked out from the merged component.
-    /// A resolved entry becomes unresolved, because the collection resolves to no single expression. Leaving it as a
+    /// A resolved entry becomes unresolved when the collection resolves to no single expression. Leaving it as a
     /// resolved claim would let a later evidence source see the entries as separate sources disagreeing, and report a
-    /// conflict this document never stated. A PyPI classifier that names the license of a resolved entry repeats it.
+    /// conflict this document never stated.
     /// </remarks>
     private static bool MarkListing(Span<LicenseCandidate> entries)
     {
-        var classifiers = 0;
-        var licenses = 0;
+        var stated = 0;
         var resolved = 0;
+        var license = default(Utf8Slice);
         foreach (ref readonly var entry in entries)
         {
             if (entry.Normalized.IsEmpty) continue;
-            if (PyPiLicenseClassifier.IsClassifier(entry.Raw.Span)) classifiers++;
-            else licenses++;
-            if (entry.Status == LicenseStatus.Matched) resolved++;
+            stated++;
+            if (entry.Status != LicenseStatus.Matched) continue;
+            resolved++;
+            license = entry.Normalized;
         }
 
-        if (classifiers + licenses < 2) return false;
-        var isListing = licenses > 1;
-        if (!isListing && classifiers > 0 && resolved > 0)
-        {
-            var license = default(Utf8Slice);
-            foreach (ref readonly var entry in entries)
-            {
-                if (entry.Status == LicenseStatus.Matched) license = entry.Normalized;
-            }
-
-            foreach (ref readonly var entry in entries)
-            {
-                isListing |= !entry.Normalized.IsEmpty && PyPiLicenseClassifier.IsClassifier(entry.Raw.Span) && !PyPiLicenseClassifier.IsNamedBy(entry.Raw.Span, license.Span);
-            }
-        }
-
+        if (stated < 2) return false;
+        var isListing = resolved > 1;
         foreach (ref var entry in entries)
         {
-            if (entry.Normalized.IsEmpty || !isListing && !PyPiLicenseClassifier.IsClassifier(entry.Raw.Span)) continue;
-            entry = entry.Status == LicenseStatus.Matched
-                ? entry with { Status = LicenseStatus.Ambiguous, Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Read } }
-                : entry with { Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Unread } };
+            if (entry.Normalized.IsEmpty || entry.Status == LicenseStatus.Matched) continue;
+            entry = entry with { Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Unread } };
+            isListing |= resolved == 1 && !LicenseRepetition.IsNamedBy(entry.Raw.Span, license.Span);
         }
 
-        return isListing;
+        if (!isListing) return false;
+        foreach (ref var entry in entries)
+        {
+            if (entry.Status == LicenseStatus.Matched) entry = entry with { Status = LicenseStatus.Ambiguous, Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Read } };
+        }
+
+        return true;
     }
 
     /// <summary>Reads <c>component.evidence.licenses</c>, ignoring the other evidence collections.</summary>

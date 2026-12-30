@@ -96,6 +96,11 @@ public sealed class ListedLicenseTests
     [Arguments("id:MIT", null, "id:SSPL-1.0", null, LicenseStatus.Conflict, 1)]
     [Arguments("id:MIT|id:MIT", null, "name:License :: OSI Approved :: MIT License", null, LicenseStatus.Ambiguous, 0)]
     [Arguments("id:MIT|id:MIT", null, "name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", null, LicenseStatus.Ambiguous, 1)]
+    // A classifier is compared with the license of another row, also when each row has one entry.
+    [Arguments("id:MIT", null, "name:License :: OSI Approved :: MIT License", null, LicenseStatus.Matched, 0)]
+    [Arguments("id:MIT", null, "name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", null, LicenseStatus.Ambiguous, 1)]
+    [Arguments("id:MIT", null, "name:License :: OSI Approved :: Future License", null, LicenseStatus.Ambiguous, 1)]
+    [Arguments("id:MIT", null, "name:LicenseRef-Commercial|name:License :: OSI Approved :: MIT License", null, LicenseStatus.Ambiguous, 1)]
     // Two rows with one entry each are no listing.
     [Arguments("id:MIT", null, "name:Example License", null, LicenseStatus.Matched, 0)]
     public async Task Merge_RowsInEitherOrder_ReachTheSameResult(string? firstDeclared, string? firstDetected, string? secondDeclared, string? secondDetected, LicenseStatus expected, int violations)
@@ -141,8 +146,9 @@ public sealed class ListedLicenseTests
     [Arguments("id:MIT|name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", LicenseStatus.Ambiguous, 1)]
     [Arguments("id:MIT|id:Apache-2.0|name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", LicenseStatus.Ambiguous, 1)]
     [Arguments("id:MIT|name:License :: OSI Approved :: BSD License", LicenseStatus.Ambiguous, 1)]
-    // Ol does not know what this one stands for.
     [Arguments("id:MIT|name:License :: OSI Approved :: Motosoto License", LicenseStatus.Ambiguous, 1)]
+    // Ol does not know what these stand for.
+    [Arguments("id:MIT|name:License :: OSI Approved :: Future License", LicenseStatus.Ambiguous, 1)]
     [Arguments("id:MIT|name:License :: Other/Proprietary License", LicenseStatus.Ambiguous, 1)]
     // Nothing beside the classifier names a license.
     [Arguments("name:License :: OSI Approved :: MIT License", LicenseStatus.Ambiguous, 1)]
@@ -172,7 +178,7 @@ public sealed class ListedLicenseTests
     {
         var value = Encoding.UTF8.GetBytes("License :: OSI Approved :: " + classifier);
 
-        await Assert.That(PyPiLicenseClassifier.IsNamedBy(value, Encoding.UTF8.GetBytes(expression))).IsEqualTo(expected);
+        await Assert.That(LicenseRepetition.IsNamedBy(value, Encoding.UTF8.GetBytes(expression))).IsEqualTo(expected);
     }
 
     // The classifiers stay compared when another source states a license.
@@ -185,6 +191,14 @@ public sealed class ListedLicenseTests
     // An entry that is no SPDX expression is not compared as one.
     [Arguments("id:MIT|name:MIT OR ", "MIT", LicenseStatus.Ambiguous)]
     [Arguments("name:MIT OR |name:Example License", "MIT", LicenseStatus.Ambiguous)]
+    // Another spelling is recognized only when it is known, whatever stands beside it.
+    [Arguments("name:LicenseRef-Commercial|name:License :: OSI Approved :: MIT License", "MIT", LicenseStatus.Ambiguous)]
+    [Arguments("name:MIT OR |name:License :: OSI Approved :: MIT License", "MIT", LicenseStatus.Ambiguous)]
+    [Arguments("name:Apache 2.0|name:License :: OSI Approved :: Apache Software License", "Apache-1.1", LicenseStatus.Ambiguous)]
+    [Arguments("id:Apache-2.0|name:apache 2.0", "Apache-2.0", LicenseStatus.Matched)]
+    // A classifier that stands alone still names a license.
+    [Arguments("name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", "MIT", LicenseStatus.Ambiguous)]
+    [Arguments("name:License :: OSI Approved :: Future License", "MIT", LicenseStatus.Ambiguous)]
     public async Task Reconcile_EntriesOlCannotRead_ResolveOnlyWhenNothingIsLeft(string licenses, string evidence, LicenseStatus expected)
     {
         var component = LicenseReconciler.AddCandidate(Scan(licenses, null), LicenseCandidateFactory.Create(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, Utf8Slice.FromString(evidence), Spdx));
@@ -192,42 +206,84 @@ public sealed class ListedLicenseTests
         await Assert.That(component.Status).IsEqualTo(expected);
     }
 
-    // A lockfile that states no license merges the row into its own, which reconciles the same claims again.
+    // A lockfile that states no license merges the rows into its own, which reconciles the same claims again.
     [Test]
-    public async Task Merge_IntoARowWithoutALicense_ChangesNothing()
+    public async Task Merge_EveryCombination_KeepsWhatTheRowsState()
     {
+        const string Gpl = "name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)";
         string[] entries =
         [
-            "id:MIT", "id:Apache-2.0", "id:SSPL-1.0", "name:NOASSERTION", "name:Example License", "name:MIT OR ", "name:MIT; SSPL-1.0", "expression:MIT OR SSPL-1.0",
-            "name:License :: OSI Approved :: MIT License", "name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", "name:License :: Other/Proprietary License",
+            "id:MIT", "id:Apache-2.0", "id:SSPL-1.0", "name:NOASSERTION", "name:Example License", "name:MIT OR ", "name:MIT; SSPL-1.0", "expression:MIT OR SSPL-1.0", "name:Apache 2.0",
+            "name:License :: OSI Approved :: MIT License", Gpl, "name:License :: Other/Proprietary License",
         ];
-        var differences = new List<string>();
+        // No allow-list of MIT and Apache-2.0 admits these, wherever they stand.
+        string[] stopping = ["id:SSPL-1.0", Gpl, "name:License :: Other/Proprietary License"];
+        var failures = new List<string>();
+        var rows = new List<string>(entries);
         foreach (var first in entries)
         {
             foreach (var second in entries)
             {
-                foreach (var third in entries)
-                {
-                    var listing = $"{first}|{second}|{third}";
-                    Compare(Scan(listing, null), listing);
-                    Compare(Scan(null, listing), "detected " + listing);
-                }
-
-                Compare(Scan($"{first}|{second}", null), $"{first}|{second}");
+                rows.Add($"{first}|{second}");
+                foreach (var third in entries) CompareAlone($"{first}|{second}|{third}");
             }
-
-            Compare(Scan(first, null), first);
         }
 
-        await Assert.That(differences).IsEmpty();
-
-        void Compare(ScanComponent scanned, string listing)
+        foreach (var row in rows) CompareAlone(row);
+        var scanned = rows.ConvertAll(static row => Scan(row, null));
+        for (var i = 0; i < rows.Count; i++)
         {
-            var merged = LicenseReconciler.Reconcile(scanned);
-            if (merged.Status != scanned.Status || scanned.Status != LicenseStatus.Unknown && !merged.License.Equals(scanned.License) || Violations(merged, "MIT", "Apache-2.0") != Violations(scanned, "MIT", "Apache-2.0"))
+            for (var j = i; j < rows.Count; j++)
             {
-                differences.Add($"{listing}: {scanned.Status} {scanned.License} -> {merged.Status} {merged.License}");
+                var forward = Merge(scanned[i], scanned[j]);
+                var backward = Merge(scanned[j], scanned[i]);
+                var violations = Violations(forward, "MIT", "Apache-2.0");
+                var both = $"{rows[i]} and {rows[j]}";
+                if (forward.Status != backward.Status || violations != Violations(backward, "MIT", "Apache-2.0")) failures.Add($"{both}: {forward.Status} {forward.License}, reversed {backward.Status} {backward.License}");
+                // MIT OR SSPL-1.0 states how SSPL-1.0 relates to MIT, so it accounts for the entry.
+                var states = both.Split([" and ", "|"], StringSplitOptions.None);
+                if (violations == 0 && states.Any(state => stopping.Contains(state) && !(state == "id:SSPL-1.0" && states.Contains("expression:MIT OR SSPL-1.0")))) failures.Add($"{both}: {forward.Status} {forward.License} passes");
+                // An entry that Ol cannot read, beside another in its own collection, needs an acknowledgement.
+                if (violations == 0 && (IsOpen(rows[i]) || IsOpen(rows[j]))) failures.Add($"{both}: {forward.Status} {forward.License} passes with an unread entry");
             }
+        }
+
+        await Assert.That(failures).IsEmpty();
+
+        static bool IsOpen(string row) => row.Contains('|') && !row.Contains("NOASSERTION") && (row.Contains("Example License") || row.Contains("name:MIT OR ") || row.Contains("name:MIT; SSPL-1.0"));
+
+        void CompareAlone(string row)
+        {
+            foreach (var component in new[] { Scan(row, null), Scan(null, row) })
+            {
+                var merged = LicenseReconciler.Reconcile(component);
+                if (merged.Status != component.Status || component.Status != LicenseStatus.Unknown && !merged.License.Equals(component.License) || Violations(merged, "MIT", "Apache-2.0") != Violations(component, "MIT", "Apache-2.0"))
+                {
+                    failures.Add($"{row}: {component.Status} {component.License}, merged {merged.Status} {merged.License}");
+                }
+            }
+        }
+    }
+
+    // Another source can state several licenses as one value, in any order.
+    [Test]
+    [Arguments("License :: OSI Approved :: MIT License", 0, 0)]
+    [Arguments("License :: OSI Approved :: Apache Software License", 0, 0)]
+    // A license field beside a shared text is evaluated, as SharedLicenseTextTests covers.
+    [Arguments("Apache 2.0", 0, 1)]
+    [Arguments("License :: OSI Approved :: BSD License", 1, 1)]
+    public async Task Evaluate_SpellingBesideASet_ComparesEachMember(string value, int violations, int violationsBesideASharedText)
+    {
+        foreach (var set in new[] { "MIT; Apache-2.0", "Apache-2.0; MIT" })
+        {
+            var component = LicenseReconciler.AddCandidate(Scan("name:" + value, null), LicenseCandidateFactory.CreateLicenseSet(LicenseCandidateSource.PackageRegistry, Utf8Slice.FromString(set), Spdx));
+            var shared = LicenseReconciler.AddCandidate(Scan("name:" + value, null), new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.SharedText, Utf8Slice.FromString(set), Utf8Slice.FromString(set), LicenseStatus.Ambiguous, false, LicenseCandidateWarnings.None, default));
+            // Free text with the same spelling is not a set.
+            var text = LicenseReconciler.AddCandidate(Scan("name:" + value, null), LicenseCandidateFactory.Create(LicenseCandidateSource.PackageRegistry, LicenseCandidateKind.License, Utf8Slice.FromString(set), Spdx));
+
+            await Assert.That(Violations(component, "MIT", "Apache-2.0")).IsEqualTo(violations);
+            await Assert.That(Violations(shared, "MIT", "Apache-2.0")).IsEqualTo(violationsBesideASharedText);
+            await Assert.That(Violations(text, "MIT", "Apache-2.0")).IsEqualTo(1);
         }
     }
 

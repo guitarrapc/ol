@@ -226,13 +226,14 @@ public static class LicenseReconciler
             var candidate = component.GetCandidate(i);
             var entry = candidate.Evidence.ListingEntry;
             var isDeclaration = candidate.Evidence.SbomField == SbomLicenseField.CycloneDxLicenses;
-            // Only an expression Ol read can be compared. A classifier is compared with the licenses it stands for.
+            // Only an expression Ol read can be compared as one. Another value has to be a known spelling of a license in it.
             var isRead = candidate.Status == LicenseStatus.Matched || entry == SbomListingEntry.Read;
             var isAccountedFor = isRead
                 ? SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span)
-                : PyPiLicenseClassifier.IsNamedBy(candidate.Raw.Span, expression.Span);
+                : LicenseRepetition.IsNamedBy(candidate.Raw.Span, expression.Span);
             if (isAccountedFor) isDeclared |= isDeclaration && isRead;
-            else if (entry == SbomListingEntry.None) continue;
+            // One value Ol cannot read gives way to a license another source states. A classifier does not, because it names one.
+            else if (candidate.Normalized.IsEmpty || entry == SbomListingEntry.None && !PyPiLicenseClassifier.IsClassifier(candidate.Raw.Span)) continue;
             else if (isDeclaration) return true;
             else hasOpenDetection = true;
         }

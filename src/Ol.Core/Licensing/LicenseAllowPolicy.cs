@@ -1,6 +1,5 @@
 ﻿using System.Buffers;
 using System.Collections.Frozen;
-using Ol.Core.PackageManagers;
 using Ol.Core.Spdx;
 
 namespace Ol.Core.Licensing;
@@ -402,7 +401,7 @@ public sealed class LicenseAllowPolicy
         for (var i = 0; i < candidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
-            if (candidate.Normalized.IsEmpty || IsRepeatedClassifier(component, candidate)) continue;
+            if (candidate.Normalized.IsEmpty || IsRepetition(component, candidate)) continue;
 
             var allowed = candidate.Kind is LicenseCandidateKind.LicenseSet or LicenseCandidateKind.SharedText
                 ? IsAllowedSet(candidate.Normalized.Span)
@@ -415,18 +414,17 @@ public sealed class LicenseAllowPolicy
         return stated;
     }
 
-    /// <summary>Reports whether a candidate is a PyPI classifier for a license that another candidate names.</summary>
+    /// <summary>Reports whether a candidate is another spelling of a license that a different candidate names.</summary>
     /// <remarks>
-    /// The classifier states nothing more than that candidate, which is evaluated itself. A classifier for a license
-    /// that no other candidate names is evaluated, and no allow-list admits it.
+    /// It states nothing more than that candidate, which is evaluated itself. One that no other candidate names is
+    /// evaluated, and no allow-list admits it.
     /// </remarks>
-    private static bool IsRepeatedClassifier(in ScanComponent component, in LicenseCandidate candidate)
+    private static bool IsRepetition(in ScanComponent component, in LicenseCandidate candidate)
     {
-        if (!PyPiLicenseClassifier.IsClassifier(candidate.Raw.Span)) return false;
+        if (!LicenseRepetition.IsKnown(candidate.Raw.Span)) return false;
         for (var i = 0; i < component.CandidateCount; i++)
         {
-            var other = component.GetCandidate(i);
-            if (!PyPiLicenseClassifier.IsClassifier(other.Raw.Span) && PyPiLicenseClassifier.IsNamedBy(candidate.Raw.Span, other.Normalized.Span)) return true;
+            if (LicenseRepetition.IsNamedBy(candidate.Raw.Span, component.GetCandidate(i))) return true;
         }
 
         return false;

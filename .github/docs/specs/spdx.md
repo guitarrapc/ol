@@ -417,6 +417,28 @@ That relation is read in one direction only here, unlike reconciliation across s
 
 A collection of several licenses states no relationship between its entries. It stays one unresolved observation: it never concludes an expression and never becomes a disagreement. This applies to `component.licenses` equally, and it constrains the entries and not just the collection — an entry of a collection that resolves to nothing does not itself resolve a license. Leaving each entry as a resolved claim would let a later evidence source find two of them disagreeing and report a conflict that no source ever stated. The individual claims stay readable in the report; only what they conclude changes.
 
+A CycloneDX collection stays open until an expression accounts for every entry of it that counts, as defined below. When another source, or a license text, identifies one entry, the component stays `ambiguous`, because that says nothing about the others: an SBOM that lists `MIT` and `SSPL-1.0` does not become `MIT` when an MIT text is read. `MIT OR SSPL-1.0` from another source does resolve it, because it states how the entries relate. Entries are read as one collection only when one `licenses` array holds them. When several SBOM rows of one package are merged into a lockfile's row, two rows with one entry each are separate claims. The order of two rows does not change the result. With three or more it can, because reconciliation combines each expression with the first one that fits: `MIT`, `SSPL-1.0` and `MIT OR SSPL-1.0` are a conflict in that order and `MIT OR SSPL-1.0` in the reverse one. A detected collection is set aside only when a declaration states a license that the resolved expression accounts for. Policy admits an open collection when the allow-list admits every entry and the other evidence, or when a baseline acknowledges it. The component shows every entry that states a value, also when no other source resolves a license, such as `MIT, Apache-2.0, SSPL-1.0 (?)`. A listing that another source gives as one value, such as `MIT; SSPL-1.0` from deps.dev, is not covered: an MIT text beside it still resolves `MIT`.
+
+An entry Ol cannot read, such as `LicenseRef-Commercial`, counts as a license of the collection, so one readable entry beside it does not resolve the component either. An entry that states nothing, such as `NOASSERTION`, does not count. An entry that is not a valid SPDX expression, such as `MIT OR `, is never compared as one, so an expression from another source does not account for it. An open collection with a readable entry is `ambiguous`; one with none is `invalid` when an entry is a malformed expression.
+
+<a id="contract-license-repetition"></a>
+
+An SBOM can write one declaration several times. A generator can put the PyPI classifiers of a package beside its license field: `requests` has `Apache-2.0` and `License :: OSI Approved :: Apache Software License`. A value Ol cannot read is set aside as a repetition only when Ol knows which identifiers it stands for and another claim names one of them:
+
+| License | Beside it | Result |
+|---|---|---|
+| `MIT` | `License :: OSI Approved :: MIT License` | `MIT` |
+| `Apache-2.0` | `Apache 2.0` | `Apache-2.0` |
+| `BSD-3-Clause` | `BSD`, or the classifier `BSD License` | `BSD-3-Clause`. A value without a version or variant stands for every identifier of its family. |
+| `GPL-2.0-only` | the classifier `GNU General Public License v2 or later (GPLv2+)` | `ambiguous` |
+| `MIT` | the classifier `GNU General Public License v3 (GPLv3)` | `ambiguous` |
+| `MIT` | `LicenseRef-Commercial`, `License :: Other/Proprietary License`, or any other value Ol does not know | `ambiguous` |
+| `MIT` | `License :: OSI Approved` or `License :: DFSG approved` alone | `MIT`. They name no license. |
+
+The identifiers are two tables of Ol's own, one of PyPI classifiers and one of common spellings, because no authority publishes them. The tables never resolve a license: a component that states only such values stays unresolved, and `check` fails it.
+
+The rule is the same wherever the values stand. When a text or another source resolves the component, every value of a collection that states several is compared with that expression, so `LicenseRef-Commercial` beside the MIT classifier stays open beside an MIT text. A classifier is compared also when it stands alone in its row or comes from a lockfile, because it names a license. Any other single value that Ol cannot read gives way to a license that another source states. Policy sets a repetition aside when any claim of the component names the license, because that claim is evaluated itself. The members of a set that Ol wrote, such as `MIT; Apache-2.0`, are compared one by one. Beside a [shared text](#contract-spdx-license-text-shared) only a classifier is set aside; a license field such as `GPL` is still evaluated.
+
 The component `warnings` array aggregates candidate warnings. This preserves unknown-like, ambiguous, invalid, and deprecated values for later evidence sources to reconcile in v2 and v3.
 
 ## SBOM Field Reconciliation

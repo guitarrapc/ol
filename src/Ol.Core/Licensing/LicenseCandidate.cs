@@ -304,6 +304,17 @@ public enum SbomLicenseField : byte
     SpdxLicenseConcluded,
 }
 
+/// <summary>Tells how a claim stands in an SBOM collection that states several.</summary>
+public enum SbomListingEntry : byte
+{
+    /// <summary>The claim stands alone, or did not come from a collection.</summary>
+    None,
+    /// <summary>The claim is one of several, and Ol cannot read it as a license.</summary>
+    Unread,
+    /// <summary>The claim is one of several, and Ol read it as an SPDX expression.</summary>
+    Read,
+}
+
 /// <summary>Represents a license acknowledgement explicitly supplied by an input format.</summary>
 public enum LicenseAcknowledgement : byte
 {
@@ -323,6 +334,7 @@ public enum LicenseAcknowledgement : byte
 /// <param name="SourceRepository">Source-repository provenance, when applicable.</param>
 /// <param name="DependencyInput">Resolved dependency-input provenance, when applicable.</param>
 /// <param name="PackageArtifact">Package-artifact document provenance, when applicable.</param>
+/// <param name="ListingEntry">How the claim stands in the SBOM collection that holds it. Known only during a scan; a report does not carry it.</param>
 public readonly record struct LicenseEvidence(
     LicenseEvidenceKind Kind,
     SbomLicenseField SbomField = SbomLicenseField.None,
@@ -331,7 +343,8 @@ public readonly record struct LicenseEvidence(
     SourceRepositoryEvidence? SourceRepository = null,
     DependencyInputEvidence? DependencyInput = null,
     DeclaredLicenseReference? DeclaredReference = null,
-    PackageArtifactEvidence? PackageArtifact = null);
+    PackageArtifactEvidence? PackageArtifact = null,
+    SbomListingEntry ListingEntry = SbomListingEntry.None);
 
 /// <summary>Contains structured provenance for a non-SBOM dependency-input candidate.</summary>
 /// <param name="Format">The stable dependency input format.</param>

@@ -11,6 +11,9 @@
 /// </remarks>
 public static class PyPiLicenseClassifier
 {
+    /// <summary>Reports whether a value is a PyPI license classifier.</summary>
+    public static bool IsClassifier(ReadOnlySpan<byte> value) => value.StartsWith("License :: "u8);
+
     /// <summary>
     /// Reports whether a value is a PyPI license classifier that names a family rather than a license.
     /// </summary>

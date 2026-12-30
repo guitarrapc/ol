@@ -31,6 +31,41 @@ public sealed class MixedInputScanTests
     }
 
     /// <summary>
+    /// The rows of one purl are merged in document order, and check reads what the report kept of them.
+    /// </summary>
+    [Test]
+    [Arguments("""{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", """{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", "MIT, SSPL-1.0, LicenseRef-Commercial (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", """{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", "MIT, SSPL-1.0, LicenseRef-Commercial (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: MIT License"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: MIT License (?)", 0)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: GNU General Public License v3 (GPLv3) (?)", 2)]
+    public async Task Check_WithSbomRowsMergedIntoALockfile_EvaluatesEveryListedLicense(string first, string? second, string license, int expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("ol-listed-").FullName;
+        try
+        {
+            var lockfile = Path.Combine(directory, "package-lock.json");
+            var sbom = Path.Combine(directory, "bom.cdx.json");
+            var report = Path.Combine(directory, "report.json");
+            await File.WriteAllTextAsync(lockfile, """{ "name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": { "": { "name": "app", "version": "1.0.0", "dependencies": { "example": "1.0.0" } }, "node_modules/example": { "version": "1.0.0" } } }""");
+            var rows = string.Join(", ", new[] { first, second }.Where(static row => row is not null)).Replace("{0}", """{ "type": "library", "name": "example", "version": "1.0.0", "purl": "pkg:npm/example@1.0.0" """);
+            await File.WriteAllTextAsync(sbom, $$"""{ "bomFormat": "CycloneDX", "specVersion": "1.6", "components": [ {{rows}} ] }""");
+
+            var root = FindRepositoryRoot();
+            var scan = await RunOlAsync(root, "scan", "--input", lockfile, "--input", sbom, "--no-external-evidence", "--format", "json");
+            await File.WriteAllTextAsync(report, scan.Stdout);
+            var check = await RunOlAsync(root, "check", "--report", report, "--allow-licenses", "MIT,Apache-2.0");
+
+            using var document = JsonDocument.Parse(scan.Stdout);
+            await Assert.That(FindComponents(document, "pkg:npm/example@1.0.0")[0].GetProperty("license").GetString()).IsEqualTo(license);
+            await Assert.That(check.ExitCode).IsEqualTo(expected);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// The per-component supply answers "which input saw this one"; only the tally answers "was the
     /// second input worth passing", which is the question a combined scan is configured to ask.
     /// </summary>

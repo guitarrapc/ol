@@ -1,4 +1,5 @@
 ﻿using Ol.Core.Licensing;
+using Ol.Core.PackageManagers;
 using Ol.Core.Spdx;
 using System.Buffers;
 
@@ -589,7 +590,6 @@ internal static class SbomInputParser
         var ambiguousCount = 0;
         var invalidCount = 0;
         var firstValue = default(Utf8Slice);
-        var secondValue = default(Utf8Slice);
 
         try
         {
@@ -620,63 +620,30 @@ internal static class SbomInputParser
                 if (candidate.Status == LicenseStatus.Matched)
                 {
                     validCount++;
-                    if (validCount == 1)
-                    {
-                        firstValue = candidate.Normalized;
-                    }
-                    else if (!firstValue.Equals(candidate.Normalized))
-                    {
-                        secondValue = candidate.Normalized;
-                    }
+                    if (validCount == 1) firstValue = candidate.Normalized;
                 }
                 else if (candidate.Status == LicenseStatus.Invalid)
                 {
                     invalidCount++;
-                    if (firstValue.IsEmpty)
-                    {
-                        firstValue = candidate.Raw;
-                    }
                 }
                 else
                 {
                     ambiguousCount++;
-                    if (firstValue.IsEmpty)
-                    {
-                        firstValue = candidate.Raw;
-                    }
                 }
             }
 
+            var isListing = MarkListing(candidateBuffer.AsSpan(0, candidateCount));
             var primaryCandidate = candidateCount == 0 ? default : candidateBuffer[0];
             var additionalCandidates = candidateCount < 2 ? [] : candidateBuffer.AsSpan(1, candidateCount - 1).ToArray();
-            if (validCount == 1)
+            if (validCount == 1 && !isListing)
             {
                 return (firstValue, LicenseStatus.Matched, primaryCandidate, additionalCandidates);
             }
 
-            if (validCount > 1)
+            if (validCount + invalidCount + ambiguousCount > 0)
             {
-                // The collection resolves to no single expression, so no entry in it resolves one
-                // either. Leaving each entry as a resolved claim would let a later evidence source see
-                // them as separate sources disagreeing, and report a conflict this document never
-                // stated. The individual claims stay readable; only what they conclude changes.
-                Demote(ref primaryCandidate);
-                for (var i = 0; i < additionalCandidates.Length; i++)
-                {
-                    Demote(ref additionalCandidates[i]);
-                }
-
-                return (secondValue.IsEmpty ? firstValue : LicenseText.Conflict(firstValue, secondValue), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
-            }
-
-            if (invalidCount > 0)
-            {
-                return (LicenseText.WithUncertainty(firstValue), LicenseStatus.Invalid, primaryCandidate, additionalCandidates);
-            }
-
-            if (ambiguousCount > 0)
-            {
-                return (LicenseText.WithUncertainty(firstValue), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
+                var status = validCount == 0 && invalidCount > 0 ? LicenseStatus.Invalid : LicenseStatus.Ambiguous;
+                return (LicenseReconciler.DisplayUnresolved(primaryCandidate, additionalCandidates), status, primaryCandidate, additionalCandidates);
             }
 
             return (LicenseText.Unknown, LicenseStatus.Unknown, primaryCandidate, additionalCandidates);
@@ -687,13 +654,45 @@ internal static class SbomInputParser
         }
     }
 
-    /// <summary>Marks a resolved entry as unresolved because the collection it belongs to is.</summary>
-    private static void Demote(ref LicenseCandidate candidate)
+    /// <summary>Records on the entries of a collection what a later evidence source has to account for.</summary>
+    /// <returns>Whether the collection states more than one license, so that no entry of it resolves the component.</returns>
+    /// <remarks>
+    /// Rows that share a purl are merged into one component, in input order. Only the collection knows which entries
+    /// were listed together, so the fact is kept on the entry rather than worked out from the merged component.
+    /// A resolved entry becomes unresolved when the collection resolves to no single expression. Leaving it as a
+    /// resolved claim would let a later evidence source see the entries as separate sources disagreeing, and report a
+    /// conflict this document never stated.
+    /// </remarks>
+    private static bool MarkListing(Span<LicenseCandidate> entries)
     {
-        if (candidate.Status == LicenseStatus.Matched)
+        var stated = 0;
+        var resolved = 0;
+        var license = default(Utf8Slice);
+        foreach (ref readonly var entry in entries)
         {
-            candidate = candidate with { Status = LicenseStatus.Ambiguous };
+            if (entry.Normalized.IsEmpty) continue;
+            stated++;
+            if (entry.Status != LicenseStatus.Matched) continue;
+            resolved++;
+            license = entry.Normalized;
         }
+
+        if (stated < 2) return false;
+        var isListing = resolved > 1;
+        foreach (ref var entry in entries)
+        {
+            if (entry.Normalized.IsEmpty || entry.Status == LicenseStatus.Matched) continue;
+            entry = entry with { Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Unread } };
+            isListing |= resolved == 1 && !LicenseRepetition.IsNamedBy(entry.Raw.Span, license.Span);
+        }
+
+        if (!isListing) return false;
+        foreach (ref var entry in entries)
+        {
+            if (entry.Status == LicenseStatus.Matched) entry = entry with { Status = LicenseStatus.Ambiguous, Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Read } };
+        }
+
+        return true;
     }
 
     /// <summary>Reads <c>component.evidence.licenses</c>, ignoring the other evidence collections.</summary>
@@ -771,7 +770,7 @@ internal static class SbomInputParser
             ? SpdxExpressionRelation.IsAccountedFor(observedLicense.Span, declaredLicense.Span)
                 ? (declaredLicense, LicenseStatus.Matched)
                 : (LicenseText.Conflict(declaredLicense, observedLicense), LicenseStatus.Conflict)
-            : (declaredLicense, declaredStatus);
+            : (declaredStatus is LicenseStatus.Ambiguous or LicenseStatus.Invalid ? LicenseReconciler.DisplayUnresolved(candidates.Primary, candidates.Additional) : declaredLicense, declaredStatus);
 
         return (license, status, candidates.Primary, candidates.Additional);
     }

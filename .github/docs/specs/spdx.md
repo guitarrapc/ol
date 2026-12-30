@@ -419,7 +419,22 @@ A collection of several licenses states no relationship between its entries. It 
 
 A CycloneDX collection stays open until an expression accounts for every entry of it that counts, as defined below. When another source, or a license text, identifies one entry, the component stays `ambiguous`, because that says nothing about the others: an SBOM that lists `MIT` and `SSPL-1.0` does not become `MIT` when an MIT text is read. `MIT OR SSPL-1.0` from another source does resolve it, because it states how the entries relate. Entries are read as one collection only when one `licenses` array holds them. When several SBOM rows of one package are merged into a lockfile's row, two rows with one entry each are separate claims, and the order of the rows does not change the result. A detected collection is set aside only when a declaration states a license that the resolved expression accounts for. Policy admits an open collection when the allow-list admits every entry and the other evidence, or when a baseline acknowledges it. The component shows every entry that states a value, also when no other source resolves a license, such as `MIT, Apache-2.0, SSPL-1.0 (?)`. A listing that another source gives as one value, such as `MIT; SSPL-1.0` from deps.dev, is not covered: an MIT text beside it still resolves `MIT`.
 
-An entry Ol cannot read, such as `LicenseRef-Commercial`, counts as a license of the collection, so one readable entry beside it does not resolve the component either. An entry that states nothing, such as `NOASSERTION`, does not count. Neither does a PyPI classifier under `License :: OSI Approved ::`, because a generator can write it beside the license field of the same package as a second spelling of one declaration. In a Python environment of 196 packages, 8 had such a pair, `requests` and `certifi` among them. Ol does not compare the two, so a package whose classifier names another license than its license field, such as `MIT` beside a GPL classifier, resolves the field. Policy sets the same classifiers aside: `MIT`, `Apache-2.0` and any such classifier pass when the allow-list holds the two identifiers. A classifier with no counted entry beside it in the collection is evaluated, and fails.
+An entry Ol cannot read, such as `LicenseRef-Commercial`, counts as a license of the collection, so one readable entry beside it does not resolve the component either. An entry that states nothing, such as `NOASSERTION`, does not count. An entry that is not a valid SPDX expression, such as `MIT OR `, is never compared as one, so an expression from another source does not account for it. An open collection with a readable entry is `ambiguous`; one with none is `invalid` when an entry is a malformed expression.
+
+<a id="contract-license-classifier-repetition"></a>
+
+A generator can write the PyPI classifiers of a package beside its license field, as a second spelling of one declaration: `requests` has `Apache-2.0` and `License :: OSI Approved :: Apache Software License`. A classifier is set aside only when it stands for a license stated beside it:
+
+| License | Classifier | Result |
+|---|---|---|
+| `MIT` | `MIT License` | `MIT` |
+| `BSD-3-Clause` | `BSD License` | `BSD-3-Clause`. A classifier without a version or variant stands for every identifier of its family. |
+| `GPL-2.0-only` | `GNU General Public License v2 or later (GPLv2+)` | `ambiguous` |
+| `MIT` | `GNU General Public License v3 (GPLv3)` | `ambiguous` |
+| `MIT` | `Other/Proprietary License`, or a classifier Ol does not know | `ambiguous` |
+| `MIT` | `License :: OSI Approved` or `License :: DFSG approved` alone | `MIT`. They name no license. |
+
+The licenses each classifier stands for are a table of Ol's own, because PEP 639 publishes none. The table never resolves a license: a collection that states only classifiers stays unresolved, and `check` fails it. When another source resolves the component, the classifiers of a collection with several entries are compared with that expression in the same way. Policy sets a classifier aside when any claim of the component names a license it stands for, because that claim is evaluated itself. It does not require the two to come from one collection.
 
 The component `warnings` array aggregates candidate warnings. This preserves unknown-like, ambiguous, invalid, and deprecated values for later evidence sources to reconcile in v2 and v3.
 

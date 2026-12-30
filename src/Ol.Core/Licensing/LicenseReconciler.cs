@@ -1,4 +1,5 @@
 ﻿using System.Buffers;
+using Ol.Core.PackageManagers;
 using Ol.Core.Spdx;
 
 namespace Ol.Core.Licensing;
@@ -35,9 +36,10 @@ public static class LicenseReconciler
     public static ScanComponent Reconcile(ScanComponent component)
     {
         var matched = ArrayPool<Utf8Slice>.Shared.Rent(component.CandidateCount);
-        LicenseCandidate? invalid = null;
-        LicenseCandidate? ambiguous = null;
-        LicenseCandidate? sharedText = null;
+        var hasInvalid = false;
+        var hasAmbiguous = false;
+        // A text Ol read, or a listed license it read, outranks a claim it could not read.
+        var hasRead = false;
         var hasError = false;
         var matchedCount = 0;
         var candidateWarnings = LicenseCandidateWarnings.None;
@@ -71,11 +73,11 @@ public static class LicenseReconciler
 
                         break;
                     case LicenseStatus.Invalid:
-                        invalid ??= candidate;
+                        hasInvalid = true;
                         break;
                     case LicenseStatus.Ambiguous:
-                        if (candidate.Kind == LicenseCandidateKind.SharedText) sharedText ??= candidate;
-                        else ambiguous ??= candidate;
+                        hasAmbiguous = true;
+                        hasRead |= candidate.Kind == LicenseCandidateKind.SharedText || candidate.Evidence.ListingEntry == SbomListingEntry.Read;
                         break;
                     case LicenseStatus.Error:
                         hasError = true;
@@ -91,10 +93,8 @@ public static class LicenseReconciler
                 1 when isOpenListing => (DisplayClaims(matched[0], false, component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
                 1 => (matched[0], LicenseStatus.Matched),
                 > 1 => (LicenseText.Conflict(matched[0], matched[1]), LicenseStatus.Conflict),
-                // A text Ol read outranks a claim it could not read, as a single matched text does.
-                _ when sharedText is { } value => (DisplayClaims(value.Normalized, true, component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
-                _ when invalid is { } value => (DisplayUnresolved(value, component), LicenseStatus.Invalid),
-                _ when ambiguous is { } value => (DisplayUnresolved(value, component), LicenseStatus.Ambiguous),
+                _ when hasInvalid && !hasRead => (DisplayUnresolved(component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Invalid),
+                _ when hasAmbiguous => (DisplayUnresolved(component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
                 _ when hasError => (default(Utf8Slice), LicenseStatus.Error),
                 _ => (default(Utf8Slice), LicenseStatus.Unknown),
             };
@@ -135,16 +135,37 @@ public static class LicenseReconciler
     }
 
     /// <summary>Shows the claims of a component when none of them resolves a license.</summary>
-    /// <remarks>A value that is the only one stated is shown as the source wrote it.</remarks>
-    private static Utf8Slice DisplayUnresolved(in LicenseCandidate first, in ScanComponent component)
+    /// <remarks>
+    /// The first one is what Ol could read best. A value that is the only one stated is shown as the source wrote it.
+    /// </remarks>
+    internal static Utf8Slice DisplayUnresolved(in LicenseCandidate primary, ReadOnlySpan<LicenseCandidate> additional)
     {
-        for (var i = 0; i < component.CandidateCount; i++)
+        var first = primary;
+        foreach (ref readonly var candidate in additional)
         {
-            var claim = component.GetCandidate(i).Normalized;
-            if (!claim.IsEmpty && !claim.Equals(first.Normalized)) return DisplayClaims(ShowClaim(first), IsSet(first), component.PrimaryCandidate, component.AdditionalCandidates);
+            if (Rank(candidate) > Rank(first)) first = candidate;
         }
 
-        return LicenseText.WithUncertainty(first.Raw);
+        var hasOther = IsOther(primary, first);
+        foreach (ref readonly var candidate in additional)
+        {
+            hasOther |= IsOther(candidate, first);
+        }
+
+        if (hasOther) return DisplayClaims(ShowClaim(first), IsSet(first), primary, additional);
+        return LicenseText.WithUncertainty(first.Evidence.ListingEntry == SbomListingEntry.Read ? first.Normalized : first.Raw);
+
+        static bool IsOther(in LicenseCandidate candidate, in LicenseCandidate first)
+            => !candidate.Normalized.IsEmpty && (!candidate.Normalized.Equals(first.Normalized) || IsSet(candidate) != IsSet(first));
+
+        static int Rank(in LicenseCandidate candidate) => candidate.Status switch
+        {
+            LicenseStatus.Ambiguous when candidate.Kind == LicenseCandidateKind.SharedText => 4,
+            LicenseStatus.Ambiguous when candidate.Evidence.ListingEntry == SbomListingEntry.Read => 3,
+            LicenseStatus.Invalid => 2,
+            LicenseStatus.Ambiguous => 1,
+            _ => 0,
+        };
     }
 
     private static Utf8Slice ShowClaim(in LicenseCandidate candidate)
@@ -203,10 +224,15 @@ public static class LicenseReconciler
         for (var i = 0; i < component.CandidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
+            var entry = candidate.Evidence.ListingEntry;
             var isDeclaration = candidate.Evidence.SbomField == SbomLicenseField.CycloneDxLicenses;
-            if (candidate.Normalized.IsEmpty || !isDeclaration && !candidate.Evidence.IsListed) continue;
-            if (SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span)) isDeclared |= isDeclaration;
-            else if (!candidate.Evidence.IsListed) continue;
+            // Only an expression Ol read can be compared. A classifier is compared with the licenses it stands for.
+            var isRead = candidate.Status == LicenseStatus.Matched || entry == SbomListingEntry.Read;
+            var isAccountedFor = isRead
+                ? SpdxExpressionRelation.IsAccountedFor(candidate.Normalized.Span, expression.Span)
+                : PyPiLicenseClassifier.IsNamedBy(candidate.Raw.Span, expression.Span);
+            if (isAccountedFor) isDeclared |= isDeclaration && isRead;
+            else if (entry == SbomListingEntry.None) continue;
             else if (isDeclaration) return true;
             else hasOpenDetection = true;
         }

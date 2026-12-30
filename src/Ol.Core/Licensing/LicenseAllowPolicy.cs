@@ -415,19 +415,18 @@ public sealed class LicenseAllowPolicy
         return stated;
     }
 
-    /// <summary>Reports whether a candidate is a PyPI classifier that an SBOM lists beside another license.</summary>
+    /// <summary>Reports whether a candidate is a PyPI classifier for a license that another candidate names.</summary>
     /// <remarks>
-    /// Such a classifier does not count as a license of the listing in spdx.md, so it does not stop one whose other
-    /// entries the allow-list admits. A component that states nothing but classifiers is not covered.
+    /// The classifier states nothing more than that candidate, which is evaluated itself. A classifier for a license
+    /// that no other candidate names is evaluated, and no allow-list admits it.
     /// </remarks>
     private static bool IsRepeatedClassifier(in ScanComponent component, in LicenseCandidate candidate)
     {
-        var field = candidate.Evidence.SbomField;
-        if (field is not (SbomLicenseField.CycloneDxLicenses or SbomLicenseField.CycloneDxEvidenceLicenses) || !PyPiLicenseClassifier.IsOsiApproved(candidate.Raw.Span)) return false;
+        if (!PyPiLicenseClassifier.IsClassifier(candidate.Raw.Span)) return false;
         for (var i = 0; i < component.CandidateCount; i++)
         {
             var other = component.GetCandidate(i);
-            if (other.Evidence.SbomField == field && !other.Normalized.IsEmpty && !PyPiLicenseClassifier.IsOsiApproved(other.Raw.Span)) return true;
+            if (!PyPiLicenseClassifier.IsClassifier(other.Raw.Span) && PyPiLicenseClassifier.IsNamedBy(candidate.Raw.Span, other.Normalized.Span)) return true;
         }
 
         return false;

@@ -590,8 +590,6 @@ internal static class SbomInputParser
         var ambiguousCount = 0;
         var invalidCount = 0;
         var firstValue = default(Utf8Slice);
-        var secondValue = default(Utf8Slice);
-        var unreadValue = default(Utf8Slice);
 
         try
         {
@@ -622,69 +620,30 @@ internal static class SbomInputParser
                 if (candidate.Status == LicenseStatus.Matched)
                 {
                     validCount++;
-                    if (validCount == 1)
-                    {
-                        firstValue = candidate.Normalized;
-                    }
-                    else if (!firstValue.Equals(candidate.Normalized))
-                    {
-                        secondValue = candidate.Normalized;
-                    }
+                    if (validCount == 1) firstValue = candidate.Normalized;
                 }
                 else if (candidate.Status == LicenseStatus.Invalid)
                 {
                     invalidCount++;
-                    if (unreadValue.IsEmpty && !PyPiLicenseClassifier.IsOsiApproved(candidate.Raw.Span)) unreadValue = candidate.Raw;
-                    if (firstValue.IsEmpty)
-                    {
-                        firstValue = candidate.Raw;
-                    }
                 }
                 else
                 {
                     ambiguousCount++;
-                    if (unreadValue.IsEmpty && !PyPiLicenseClassifier.IsOsiApproved(candidate.Raw.Span)) unreadValue = candidate.Raw;
-                    if (firstValue.IsEmpty)
-                    {
-                        firstValue = candidate.Raw;
-                    }
                 }
             }
 
-            MarkListed(candidateBuffer.AsSpan(0, candidateCount));
+            var isListing = MarkListing(candidateBuffer.AsSpan(0, candidateCount));
             var primaryCandidate = candidateCount == 0 ? default : candidateBuffer[0];
             var additionalCandidates = candidateCount < 2 ? [] : candidateBuffer.AsSpan(1, candidateCount - 1).ToArray();
-            if (validCount == 1 && unreadValue.IsEmpty)
+            if (validCount == 1 && !isListing)
             {
                 return (firstValue, LicenseStatus.Matched, primaryCandidate, additionalCandidates);
             }
 
-            if (validCount > 0)
+            if (validCount + invalidCount + ambiguousCount > 0)
             {
-                // An entry Ol cannot read may name another license, so one readable entry beside it does not resolve the component.
-                if (secondValue.IsEmpty) secondValue = unreadValue;
-
-                // The collection resolves to no single expression, so no entry in it resolves one
-                // either. Leaving each entry as a resolved claim would let a later evidence source see
-                // them as separate sources disagreeing, and report a conflict this document never
-                // stated. The individual claims stay readable; only what they conclude changes.
-                Demote(ref primaryCandidate);
-                for (var i = 0; i < additionalCandidates.Length; i++)
-                {
-                    Demote(ref additionalCandidates[i]);
-                }
-
-                return (secondValue.IsEmpty ? firstValue : LicenseReconciler.DisplayClaims(firstValue, false, primaryCandidate, additionalCandidates), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
-            }
-
-            if (invalidCount > 0)
-            {
-                return (LicenseText.WithUncertainty(firstValue), LicenseStatus.Invalid, primaryCandidate, additionalCandidates);
-            }
-
-            if (ambiguousCount > 0)
-            {
-                return (LicenseText.WithUncertainty(firstValue), LicenseStatus.Ambiguous, primaryCandidate, additionalCandidates);
+                var status = validCount == 0 && invalidCount > 0 ? LicenseStatus.Invalid : LicenseStatus.Ambiguous;
+                return (LicenseReconciler.DisplayUnresolved(primaryCandidate, additionalCandidates), status, primaryCandidate, additionalCandidates);
             }
 
             return (LicenseText.Unknown, LicenseStatus.Unknown, primaryCandidate, additionalCandidates);
@@ -695,35 +654,53 @@ internal static class SbomInputParser
         }
     }
 
-    /// <summary>Records on each entry that counts as a license of the collection that another one does too.</summary>
+    /// <summary>Records on the entries of a collection that states several licenses how each stands in it.</summary>
+    /// <returns>Whether the collection states more than one license, so that no entry of it resolves the component.</returns>
     /// <remarks>
     /// Rows that share a purl are merged into one component, in input order. Only the collection knows which entries
     /// were listed together, so the fact is kept on the entry rather than worked out from the merged component.
+    /// A resolved entry becomes unresolved, because the collection resolves to no single expression. Leaving it as a
+    /// resolved claim would let a later evidence source see the entries as separate sources disagreeing, and report a
+    /// conflict this document never stated. A PyPI classifier that names the license of a resolved entry repeats it.
     /// </remarks>
-    private static void MarkListed(Span<LicenseCandidate> entries)
+    private static bool MarkListing(Span<LicenseCandidate> entries)
     {
-        var count = 0;
+        var classifiers = 0;
+        var licenses = 0;
+        var resolved = 0;
         foreach (ref readonly var entry in entries)
         {
-            if (Counts(entry)) count++;
+            if (entry.Normalized.IsEmpty) continue;
+            if (PyPiLicenseClassifier.IsClassifier(entry.Raw.Span)) classifiers++;
+            else licenses++;
+            if (entry.Status == LicenseStatus.Matched) resolved++;
         }
 
-        if (count < 2) return;
+        if (classifiers + licenses < 2) return false;
+        var isListing = licenses > 1;
+        if (!isListing && classifiers > 0 && resolved > 0)
+        {
+            var license = default(Utf8Slice);
+            foreach (ref readonly var entry in entries)
+            {
+                if (entry.Status == LicenseStatus.Matched) license = entry.Normalized;
+            }
+
+            foreach (ref readonly var entry in entries)
+            {
+                isListing |= !entry.Normalized.IsEmpty && PyPiLicenseClassifier.IsClassifier(entry.Raw.Span) && !PyPiLicenseClassifier.IsNamedBy(entry.Raw.Span, license.Span);
+            }
+        }
+
         foreach (ref var entry in entries)
         {
-            if (Counts(entry)) entry = entry with { Evidence = entry.Evidence with { IsListed = true } };
+            if (entry.Normalized.IsEmpty || !isListing && !PyPiLicenseClassifier.IsClassifier(entry.Raw.Span)) continue;
+            entry = entry.Status == LicenseStatus.Matched
+                ? entry with { Status = LicenseStatus.Ambiguous, Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Read } }
+                : entry with { Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Unread } };
         }
 
-        static bool Counts(in LicenseCandidate entry) => !entry.Normalized.IsEmpty && !PyPiLicenseClassifier.IsOsiApproved(entry.Raw.Span);
-    }
-
-    /// <summary>Marks a resolved entry as unresolved because the collection it belongs to is.</summary>
-    private static void Demote(ref LicenseCandidate candidate)
-    {
-        if (candidate.Status == LicenseStatus.Matched)
-        {
-            candidate = candidate with { Status = LicenseStatus.Ambiguous };
-        }
+        return isListing;
     }
 
     /// <summary>Reads <c>component.evidence.licenses</c>, ignoring the other evidence collections.</summary>
@@ -801,7 +778,7 @@ internal static class SbomInputParser
             ? SpdxExpressionRelation.IsAccountedFor(observedLicense.Span, declaredLicense.Span)
                 ? (declaredLicense, LicenseStatus.Matched)
                 : (LicenseText.Conflict(declaredLicense, observedLicense), LicenseStatus.Conflict)
-            : (declaredLicense, declaredStatus);
+            : (declaredStatus is LicenseStatus.Ambiguous or LicenseStatus.Invalid ? LicenseReconciler.DisplayUnresolved(candidates.Primary, candidates.Additional) : declaredLicense, declaredStatus);
 
         return (license, status, candidates.Primary, candidates.Additional);
     }

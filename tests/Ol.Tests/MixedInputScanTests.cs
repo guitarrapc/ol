@@ -37,6 +37,7 @@ public sealed class MixedInputScanTests
     [Arguments("""{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", """{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", "MIT, SSPL-1.0, LicenseRef-Commercial (?)", 2)]
     [Arguments("""{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", """{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", "MIT, SSPL-1.0, LicenseRef-Commercial (?)", 2)]
     [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: MIT License"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: MIT License (?)", 0)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: GNU General Public License v3 (GPLv3) (?)", 2)]
     public async Task Check_WithSbomRowsMergedIntoALockfile_EvaluatesEveryListedLicense(string first, string? second, string license, int expected)
     {
         var directory = Directory.CreateTempSubdirectory("ol-listed-").FullName;

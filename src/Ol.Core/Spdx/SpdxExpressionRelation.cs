@@ -107,6 +107,30 @@ internal static class SpdxExpressionRelation
         return false;
     }
 
+    /// <summary>
+    /// Reports whether an expression names a license that one of the patterns matches.
+    /// </summary>
+    /// <param name="expression">The normalized expression.</param>
+    /// <param name="patterns">Identifiers separated by a space. One that ends in <c>*</c> matches every identifier that starts with it.</param>
+    /// <remarks>An exception adds a permission to a license, so an expression that states one still names the license.</remarks>
+    public static bool NamesAny(ReadOnlySpan<byte> expression, ReadOnlySpan<byte> patterns)
+    {
+        var remainder = expression;
+        while (!remainder.IsEmpty)
+        {
+            var license = TakeLicense(ref remainder);
+            var exception = license.IndexOf(" WITH "u8);
+            if (exception >= 0) license = Unwrap(license[..exception]);
+            foreach (var range in patterns.Split((byte)' '))
+            {
+                var pattern = patterns[range];
+                if (pattern.EndsWith("*"u8) ? license.StartsWith(pattern[..^1]) : license.SequenceEqual(pattern)) return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsLicenseOfText(ReadOnlySpan<byte> license, ReadOnlySpan<byte> sharing)
     {
         var exception = license.IndexOf(" WITH "u8);

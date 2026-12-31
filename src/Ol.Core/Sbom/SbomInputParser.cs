@@ -977,7 +977,12 @@ internal static class SbomInputParser
                 continue;
             }
 
+            // The entry wraps a license object, whose members are read by this same loop. Any other object, such as
+            // `licensing` or an entry of `properties`, has a `name` or `url` of its own that states no license.
+            if (reader.ValueTextEquals("license"u8)) continue;
+
             reader.Read();
+            reader.Skip();
         }
 
         DeclaredLicenseReference? reference = declaredUrl.IsEmpty ? null : new(DeclaredLicenseReferenceKind.Location, declaredUrl);

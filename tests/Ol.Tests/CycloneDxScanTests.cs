@@ -187,6 +187,50 @@ public sealed class CycloneDxScanTests
     }
 
     [Test]
+    // The license list of this test has SSPL-1.0 and MIT, and only the first is stated as a license.
+    [Arguments("""{ "license": { "id": "SSPL-1.0", "properties": [ { "name": "MIT", "value": "x" } ] } }""")]
+    [Arguments("""{ "license": { "id": "SSPL-1.0", "licensing": { "licensor": { "organization": { "name": "MIT" } } } } }""")]
+    [Arguments("""{ "license": { "id": "SSPL-1.0", "licensing": { "purchaser": { "individual": { "name": "MIT" } }, "altIds": [ "MIT" ] } } }""")]
+    [Arguments("""{ "license": { "properties": [ { "name": "MIT", "value": "x" } ], "id": "SSPL-1.0" } }""")]
+    [Arguments("""{ "expression": "SSPL-1.0", "properties": [ { "name": "MIT", "value": "x" } ] }""")]
+    [Arguments("""{ "properties": [ { "name": "MIT", "value": "x" } ], "license": { "id": "SSPL-1.0" } }""")]
+    public async Task Scan_CycloneDxLicenseWithNestedNames_KeepsTheStatedLicense(string entry)
+    {
+        var component = ScanLicenseEntry(entry);
+
+        await Assert.That(component.Status).IsEqualTo(LicenseStatus.Matched);
+        await Assert.That(component.License.ToString()).IsEqualTo("SSPL-1.0");
+        await Assert.That(component.CandidateCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Scan_CycloneDxLicenseWithOnlyNestedNames_StatesNoLicense()
+    {
+        var component = ScanLicenseEntry("""{ "license": { "properties": [ { "name": "MIT", "value": "x" } ] } }""");
+
+        await Assert.That(component.Status).IsEqualTo(LicenseStatus.Unknown);
+    }
+
+    [Test]
+    public async Task Scan_CycloneDxLicenseWithNestedObjects_ReadsTheMembersAfterThem()
+    {
+        var component = ScanLicenseEntry("""{ "license": { "text": { "content": "x" }, "properties": [ { "name": "MIT", "acknowledgement": "concluded", "url": "https://example.com/nested" } ], "name": "Custom", "acknowledgement": "declared", "url": "https://example.com/license" } }""");
+
+        var candidate = component.GetCandidate(0);
+        await Assert.That(candidate.Raw.ToString()).IsEqualTo("Custom");
+        await Assert.That(candidate.Evidence.Acknowledgement).IsEqualTo(LicenseAcknowledgement.Declared);
+        await Assert.That(candidate.Evidence.DeclaredReference!.Value.ToString()).IsEqualTo("https://example.com/license");
+    }
+
+    private static ScanComponent ScanLicenseEntry(string entry)
+    {
+        var sbom = Encoding.UTF8.GetBytes($$"""
+            { "bomFormat": "CycloneDX", "components": [ { "name": "example", "version": "1.0.0", "purl": "pkg:npm/example@1.0.0", "licenses": [ {{entry}} ] } ] }
+            """);
+        return DependencyInputScanner.Scan(sbom, new SpdxLicenseIndex(["MIT", "SSPL-1.0"], [])).Components[0];
+    }
+
+    [Test]
     public async Task Scan_UnescapedComponentText_RetainsUtf8SlicesUntilRendered()
     {
         var sbom = Encoding.UTF8.GetBytes(

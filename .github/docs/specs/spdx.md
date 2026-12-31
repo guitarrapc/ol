@@ -482,6 +482,8 @@ The comparison stays deliberately shallow. Nothing is distributed, simplified, o
 
 For CycloneDX, a single `expression` or a single license `id` can be `matched`. Multiple license IDs without explicit `AND`/`OR` semantics are `ambiguous`, not automatically synthesized into a license expression, and each of those IDs is `ambiguous` too, as [observed licenses](#contract-observed-licenses) requires.
 
+Only the members of the entry and of its `license` object state the license, its `acknowledgement`, and its `url`. A `name` or `url` inside a nested object, such as `properties`, `licensing`, or `expressionDetails`, is not read. Before this rule, a property named `MIT` replaced the `id` of the license it was attached to.
+
 ## Lessons Learned
 
 - Comparing normalized expressions as text made collecting more evidence produce a worse result. Measured against a Rust project, adding registry and repository evidence to a lockfile scan turned 164 resolved components into 76 resolved and 94 conflicting, because `MIT OR Apache-2.0` and an observed `Apache-2.0` differ as strings while agreeing as offers. Reconciliation across sources needs a relation between expressions, not equality.

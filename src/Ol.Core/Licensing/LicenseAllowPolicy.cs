@@ -424,14 +424,29 @@ public sealed class LicenseAllowPolicy
     /// <summary>Reports whether a candidate is another spelling of a license that a different candidate names.</summary>
     /// <remarks>
     /// It states nothing more than that candidate, which is evaluated itself. One that no other candidate names is
-    /// evaluated, and no allow-list admits it.
+    /// evaluated, and no allow-list admits it. An expression an SBOM detected can offer the license as one choice of
+    /// several, and passing by another choice says nothing about it, so there the license itself has to be allowed.
     /// </remarks>
-    private static bool IsRepetition(in ScanComponent component, in LicenseCandidate candidate)
+    private bool IsRepetition(in ScanComponent component, in LicenseCandidate candidate)
     {
         if (!LicenseRepetition.IsKnown(candidate.Raw.Span)) return false;
         for (var i = 0; i < component.CandidateCount; i++)
         {
-            if (LicenseRepetition.IsNamedBy(candidate.Raw.Span, component.GetCandidate(i))) return true;
+            var other = component.GetCandidate(i);
+            if (LicenseRepetition.IsNamedBy(candidate.Raw.Span, other) && (!IsDetectedExpression(other) || IsNamedLicenseAllowed(candidate.Raw.Span, other.Normalized.Span))) return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsDetectedExpression(in LicenseCandidate candidate)
+        => candidate.Kind != LicenseCandidateKind.LicenseSet && candidate.Evidence.SbomField == SbomLicenseField.CycloneDxEvidenceLicenses;
+
+    private bool IsNamedLicenseAllowed(ReadOnlySpan<byte> value, ReadOnlySpan<byte> expression)
+    {
+        while (LicenseRepetition.TryTakeNamed(value, ref expression, out var identifier))
+        {
+            if (SpdxExpression.TryEvaluatePolicy(identifier, spdxLicenseIndex, allowedLicenses, out var allowed) && allowed) return true;
         }
 
         return false;

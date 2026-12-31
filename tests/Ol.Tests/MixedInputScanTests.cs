@@ -34,10 +34,15 @@ public sealed class MixedInputScanTests
     /// The rows of one purl are merged in document order, and check reads what the report kept of them.
     /// </summary>
     [Test]
-    [Arguments("""{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", """{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", "MIT, SSPL-1.0, LicenseRef-Commercial (?)", 2)]
-    [Arguments("""{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", """{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", "MIT, SSPL-1.0, LicenseRef-Commercial (?)", 2)]
+    [Arguments("""{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", """{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", "SSPL-1.0, MIT, LicenseRef-Commercial (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "SSPL-1.0"}}, {"license": {"name": "LicenseRef-Commercial"}} ] }""", """{0}, "evidence": {"licenses": [ {"license": {"id": "MIT"}} ]} }""", "SSPL-1.0, LicenseRef-Commercial, MIT (?)", 2)]
     [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: MIT License"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: MIT License (?)", 0)]
     [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}}, {"license": {"name": "License :: OSI Approved :: GNU General Public License v3 (GPLv3)"}} ] }""", null, "MIT, Apache-2.0, License :: OSI Approved :: GNU General Public License v3 (GPLv3) (?)", 2)]
+    // An open listing in one row does not hide the contradiction in another.
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"license": {"id": "Apache-2.0"}} ]} }""", """{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", "MIT, Apache-2.0 (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", """{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"license": {"id": "Apache-2.0"}} ]} }""", "MIT, Apache-2.0 (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"expression": "MIT OR SSPL-1.0"} ]} }""", """{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", "MIT, MIT OR SSPL-1.0 (?)", 2)]
+    [Arguments("""{0}, "licenses": [ {"license": {"id": "MIT"}}, {"license": {"id": "Apache-2.0"}} ] }""", """{0}, "licenses": [ {"license": {"id": "MIT"}} ], "evidence": {"licenses": [ {"expression": "MIT OR SSPL-1.0"} ]} }""", "MIT, MIT OR SSPL-1.0 (?)", 2)]
     public async Task Check_WithSbomRowsMergedIntoALockfile_EvaluatesEveryListedLicense(string first, string? second, string license, int expected)
     {
         var directory = Directory.CreateTempSubdirectory("ol-listed-").FullName;
@@ -57,6 +62,76 @@ public sealed class MixedInputScanTests
 
             using var document = JsonDocument.Parse(scan.Stdout);
             await Assert.That(FindComponents(document, "pkg:npm/example@1.0.0")[0].GetProperty("license").GetString()).IsEqualTo(license);
+            await Assert.That(check.ExitCode).IsEqualTo(expected);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// A detection beside a declaration never widens it, so combining a lockfile does not turn a conflict into a pass.
+    /// </summary>
+    [Test]
+    [Arguments("MIT", "SSPL-1.0", "MIT OR SSPL-1.0", "conflict", 2)]
+    [Arguments(null, "SSPL-1.0", "MIT OR SSPL-1.0", "conflict", 2)]
+    [Arguments("MIT", "MIT OR SSPL-1.0", "MIT", "matched", 0)]
+    [Arguments("MIT", "SSPL-1.0", "MIT AND SSPL-1.0", "conflict", 2)]
+    public async Task Check_WithADeclarationAndADetectionMergedIntoALockfile_KeepsTheirRelation(string? locked, string declared, string detected, string status, int expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("ol-detected-").FullName;
+        try
+        {
+            var lockfile = Path.Combine(directory, "package-lock.json");
+            var sbom = Path.Combine(directory, "bom.cdx.json");
+            var report = Path.Combine(directory, "report.json");
+            var license = locked is null ? "" : $", \"license\": \"{locked}\"";
+            await File.WriteAllTextAsync(lockfile, $$$"""{ "name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": { "": { "name": "app", "version": "1.0.0", "dependencies": { "example": "1.0.0" } }, "node_modules/example": { "version": "1.0.0"{{{license}}} } } }""");
+            await File.WriteAllTextAsync(sbom, $$"""{ "bomFormat": "CycloneDX", "specVersion": "1.6", "components": [ { "type": "library", "name": "example", "version": "1.0.0", "purl": "pkg:npm/example@1.0.0", "licenses": [ { "expression": "{{declared}}" } ], "evidence": { "licenses": [ { "expression": "{{detected}}" } ] } } ] }""");
+
+            var root = FindRepositoryRoot();
+            var scan = await RunOlAsync(root, "scan", "--input", lockfile, "--input", sbom, "--no-external-evidence", "--format", "json");
+            await File.WriteAllTextAsync(report, scan.Stdout);
+            var check = await RunOlAsync(root, "check", "--report", report, "--allow-licenses", "MIT");
+
+            using var document = JsonDocument.Parse(scan.Stdout);
+            await Assert.That(FindComponents(document, "pkg:npm/example@1.0.0")[0].GetProperty("status").GetString()).IsEqualTo(status);
+            await Assert.That(check.ExitCode).IsEqualTo(expected);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The report keeps what decides the result: which row lists licenses, and which license was only detected.
+    /// </summary>
+    [Test]
+    [Arguments("""{ "license": { "id": "MIT" } }, { "license": { "id": "ISC" } }""", "MIT OR ISC OR Apache-2.0", true, "conflict", "MIT,ISC", 2)]
+    [Arguments("""{ "license": { "id": "MIT" } }, { "license": { "name": "License :: OSI Approved :: Apache Software License" } }""", "MIT OR ISC OR Apache-2.0", false, "ambiguous", "MIT,ISC", 2)]
+    [Arguments("""{ "license": { "id": "MIT" } }, { "license": { "name": "License :: OSI Approved :: Apache Software License" } }""", "MIT OR ISC OR Apache-2.0", false, "ambiguous", "MIT,ISC,Apache-2.0", 0)]
+    public async Task Check_WithAClassifierThatOnlyADetectionNames_NeedsThatLicenseAllowed(string listed, string detected, bool classifierRow, string status, string allowed, int expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("ol-classifier-").FullName;
+        try
+        {
+            var lockfile = Path.Combine(directory, "package-lock.json");
+            var sbom = Path.Combine(directory, "bom.cdx.json");
+            var report = Path.Combine(directory, "report.json");
+            const string component = """ "type": "library", "name": "example", "version": "1.0.0", "purl": "pkg:npm/example@1.0.0" """;
+            var second = classifierRow ? $$""", { {{component}}, "licenses": [ { "license": { "name": "License :: OSI Approved :: Apache Software License" } } ] }""" : "";
+            await File.WriteAllTextAsync(lockfile, """{ "name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": { "": { "name": "app", "version": "1.0.0", "dependencies": { "example": "1.0.0" } }, "node_modules/example": { "version": "1.0.0", "license": "MIT OR ISC" } } }""");
+            await File.WriteAllTextAsync(sbom, $$"""{ "bomFormat": "CycloneDX", "specVersion": "1.6", "components": [ { {{component}}, "licenses": [ {{listed}} ], "evidence": { "licenses": [ { "expression": "{{detected}}" } ] } }{{second}} ] }""");
+
+            var root = FindRepositoryRoot();
+            var scan = await RunOlAsync(root, "scan", "--input", lockfile, "--input", sbom, "--no-external-evidence", "--format", "json");
+            await File.WriteAllTextAsync(report, scan.Stdout);
+            var check = await RunOlAsync(root, "check", "--report", report, "--allow-licenses", allowed);
+
+            using var document = JsonDocument.Parse(scan.Stdout);
+            await Assert.That(FindComponents(document, "pkg:npm/example@1.0.0")[0].GetProperty("status").GetString()).IsEqualTo(status);
             await Assert.That(check.ExitCode).IsEqualTo(expected);
         }
         finally

@@ -206,12 +206,8 @@ internal static class LicenseRepetition
         var identifiers = Find(value);
         if (identifiers.IsEmpty || identifiers.SequenceEqual("*"u8)) return false;
         var remainder = expression;
-        while (SpdxExpressionRelation.TryTakeNamed(ref remainder, identifiers, out var identifier))
-        {
-            if (SpdxExpressionRelation.IsSubsetOf(expression, identifier)) return false;
-        }
-
-        return true;
+        // An expression that is one license names no other, so the first identifier decides.
+        return !SpdxExpressionRelation.TryTakeNamed(ref remainder, identifiers, out var identifier) || !SpdxExpressionRelation.IsSubsetOf(expression, identifier);
     }
 
     /// <summary>Takes the next license identifier in an expression that <paramref name="value"/> can stand for.</summary>

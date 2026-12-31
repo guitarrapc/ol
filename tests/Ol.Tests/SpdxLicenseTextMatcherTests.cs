@@ -2058,6 +2058,29 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
+    public async Task Match_HalfOfATextNamingItsUrlWithOtherWords_ResolvesNothingWhereverTheTextStarts()
+    {
+        // These two paragraphs hold 103 of the 196 runs of 5 words in the Unlicense template.
+        const string text = """
+            Anyone is free to copy, modify, publish, use, compile, sell, or distribute this software, either in source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means.
+
+            In jurisdictions that recognize copyright laws, the author or authors of this software dedicate any and all copyright interest in the software to the public domain. We make this dedication for the benefit of the public at large and to the detriment of our heirs and successors. We intend this dedication to be an overt act of relinquishment in perpetuity of all present and future rights to this software under copyright law.
+
+            https://unlicense.org/
+            """;
+        const string restriction = "Commercial use by a company that sells a product based on this software is strictly prohibited by the author.";
+        var matcher = SpdxData.Load(null).Matcher;
+
+        for (var words = 0; words < 12; words++)
+        {
+            var document = string.Concat(Enumerable.Repeat("Terms ", words)) + text;
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var licenseId)).IsTrue();
+            await Assert.That(licenseId).IsEqualTo("Unlicense");
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document + "\n" + restriction), out _)).IsFalse();
+        }
+    }
+
+    [Test]
     [Arguments(1)]
     [Arguments(10)]
     [Arguments(100)]

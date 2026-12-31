@@ -1,4 +1,6 @@
-﻿namespace Ol.Core.Spdx;
+﻿using System.Buffers;
+
+namespace Ol.Core.Spdx;
 
 /// <summary>Finds text of another license in a document that one template already matched.</summary>
 /// <remarks>
@@ -84,15 +86,18 @@ internal static class SpdxLicenseTextPassages
         set = grown;
     }
 
-    private static bool Contains(ulong[] set, ulong run)
+    private static bool Contains(ulong[] set, ulong run) => Find(set, run) >= 0;
+
+    /// <summary>Finds the slot of a run, or returns a negative number when the set does not have it.</summary>
+    private static int Find(ulong[] set, ulong run)
     {
         var stored = Stored(run);
         for (var slot = Slot(set, run); set[slot] != 0; slot = (slot + 1) & (set.Length - 1))
         {
-            if (set[slot] == stored) return true;
+            if (set[slot] == stored) return slot;
         }
 
-        return false;
+        return -1;
     }
 
     private static ulong Stored(ulong run) => run == 0 ? 1 : run;
@@ -111,27 +116,17 @@ internal static class SpdxLicenseTextPassages
     /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
     /// <param name="own">The matched template's runs of <see cref="OwnLength"/> words, as <see cref="AddRuns"/> stores them.</param>
     /// <param name="passages">The source of every template's runs of <see cref="PassageLength"/> words, read only when the document has that many consecutive unexplained words.</param>
-    /// <param name="extendsText">
-    /// Whether the document holds no such passage, but reproduces the license's text and also holds
-    /// <see cref="PassageLength"/> consecutive unexplained words that no template has. It reproduces the text when it
-    /// holds at least half of the template's runs, where a run the document repeats counts once.
-    /// </param>
-    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages, out bool extendsText)
+    /// <param name="holdsOtherWords">Whether the document holds <see cref="PassageLength"/> consecutive unexplained words, which no template needs to have.</param>
+    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages, out bool holdsOtherWords)
     {
-        extendsText = false;
+        holdsOtherWords = false;
         const int window = (2 * PassageLength) + OwnLength - 2;
         var count = wordBounds.Length / 2;
         Span<bool> explained = stackalloc bool[window];
         ulong[]? all = null;
-        var ownSamples = 0;
-        var holdsOtherWords = false;
         for (var sample = 0; sample + OwnLength <= count; sample += SampleDistance)
         {
-            if (Contains(own, HashRun(foldedText, wordBounds, sample, OwnLength)))
-            {
-                ownSamples++;
-                continue;
-            }
+            if (Contains(own, HashRun(foldedText, wordBounds, sample, OwnLength))) continue;
 
             // Every passage that holds this run lies in these words.
             var first = Math.Max(0, sample - (PassageLength - OwnLength));
@@ -155,27 +150,32 @@ internal static class SpdxLicenseTextPassages
             }
         }
 
-        if (holdsOtherWords && ownSamples != 0)
-        {
-            var ownRuns = own.Length - own.AsSpan().Count(0UL);
-            // The tested runs only estimate how much of the template the document holds, and count a repeated notice each time.
-            extendsText = ownSamples * SampleDistance * 2 >= ownRuns && CountDistinctRuns(foldedText, wordBounds, own) * 2 >= ownRuns;
-        }
-
         return false;
     }
 
-    /// <summary>Counts the runs of <see cref="OwnLength"/> words of a set that a document holds, each of them once.</summary>
-    private static int CountDistinctRuns(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own)
+    /// <summary>Tests whether a document holds at least half of a template's runs of <see cref="OwnLength"/> words.</summary>
+    /// <remarks>A run that the document repeats counts once, so a repeated notice does not add up to the text.</remarks>
+    /// <param name="foldedText">The folded document.</param>
+    /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
+    /// <param name="own">The template's runs, as <see cref="AddRuns"/> stores them.</param>
+    public static bool HoldsHalf(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own)
     {
-        var held = new HashSet<ulong>();
-        for (var word = 0; word + OwnLength <= wordBounds.Length / 2; word++)
+        var missing = (own.Length - own.AsSpan().Count(0UL) + 1) / 2;
+        // A document with fewer runs than that cannot hold them.
+        var runs = (wordBounds.Length / 2) - OwnLength + 1;
+        if (missing == 0 || runs < missing) return false;
+        var held = ArrayPool<bool>.Shared.Rent(own.Length);
+        held.AsSpan(0, own.Length).Clear();
+        for (var run = 0; run < runs && missing != 0; run++)
         {
-            var run = HashRun(foldedText, wordBounds, word, OwnLength);
-            if (Contains(own, run)) held.Add(run);
+            var slot = Find(own, HashRun(foldedText, wordBounds, run, OwnLength));
+            if (slot < 0 || held[slot]) continue;
+            held[slot] = true;
+            missing--;
         }
 
-        return held.Count;
+        ArrayPool<bool>.Shared.Return(held);
+        return missing == 0;
     }
 
     private static ulong HashRun(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, int first, int length)

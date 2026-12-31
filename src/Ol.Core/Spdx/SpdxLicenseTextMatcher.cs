@@ -315,7 +315,7 @@ public sealed class SpdxLicenseTextMatcher
             var words = wordBounds.AsSpan(0, boundCount);
             if (best >= 0)
             {
-                if (!IsOneText(best, tied) || HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(best, foldedText, words, out _)) return false;
+                if (!IsOneText(best, tied) || HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(GetOwnRuns(best), foldedText, words, out _)) return false;
                 if (tied is not null || patterns[best].GetGrants(patterns).Length != 0) return TryListShared(best, tied, text, foldedText, ref licenseId, ref kind);
                 licenseId = patterns[best].LicenseId;
             }
@@ -338,7 +338,8 @@ public sealed class SpdxLicenseTextMatcher
 
             // Only the URL named the license, and a text may hold its own URL, as Apache-2.0 does, beside the terms of another license.
             // When the document reproduces that text, other words beside it can change its terms even if no template states them.
-            if (HoldsAnotherLicensePassage(FindPattern(licenseId), foldedText, words, out var extendsText) || extendsText) return false;
+            var own = GetOwnRuns(FindPattern(licenseId));
+            if (HoldsAnotherLicensePassage(own, foldedText, words, out var holdsOtherWords) || (holdsOtherWords && SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own))) return false;
             kind = SpdxLicenseTextMatchKind.DeclaredUrl;
             return true;
         }
@@ -524,15 +525,14 @@ public sealed class SpdxLicenseTextMatcher
     /// <remarks>
     /// A variable of the matching template accepted that passage, or no template accepted the document. The
     /// document then states terms of two licenses, although it holds the complete text of at most one, and
-    /// names neither alone. A license without a template, given as a negative index, explains no words.
+    /// names neither alone.
     /// </remarks>
-    private bool HoldsAnotherLicensePassage(int patternIndex, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, out bool extendsText)
-        => SpdxLicenseTextPassages.HoldsPassage(
-            foldedText,
-            wordBounds,
-            patternIndex < 0 ? SpdxLicenseTextPassages.CreateSet() : patterns[patternIndex].GetOwnRuns(templateBytes),
-            readPassages ??= GetPassages,
-            out extendsText);
+    private bool HoldsAnotherLicensePassage(ulong[] own, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, out bool holdsOtherWords)
+        => SpdxLicenseTextPassages.HoldsPassage(foldedText, wordBounds, own, readPassages ??= GetPassages, out holdsOtherWords);
+
+    /// <summary>Gets the runs of words that a template explains. A license without a template, given as a negative index, explains none.</summary>
+    private ulong[] GetOwnRuns(int patternIndex)
+        => patternIndex < 0 ? SpdxLicenseTextPassages.CreateSet() : patterns[patternIndex].GetOwnRuns(templateBytes);
 
     /// <summary>Finds the template of a license, or returns a negative index when the corpus has none.</summary>
     private int FindPattern(string licenseId)

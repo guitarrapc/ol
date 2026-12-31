@@ -331,6 +331,78 @@ public sealed class ListedLicenseTests
         await Assert.That(hidden).IsEmpty();
     }
 
+    // Only an entry of a declared listing can be explained by a detection that says more. A classifier alone in another
+    // row lists nothing, so adding that row leaves the conflict.
+    [Test]
+    public async Task Merge_LoneClassifierBesideAResolvedListing_KeepsTheConflict()
+    {
+        var lockfile = FromLockfile("MIT OR ISC");
+        var listing = Scan("id:MIT|id:ISC", "expression:MIT OR ISC OR Apache-2.0");
+        var classifier = Scan("name:License :: OSI Approved :: Apache Software License", null);
+        ScanComponent[] rows = [lockfile, listing, classifier];
+
+        await Assert.That(Merge(lockfile, listing).Status).IsEqualTo(LicenseStatus.Conflict);
+        foreach (var order in Orders)
+        {
+            var component = Merge(rows[order[0]], rows[order[1]], rows[order[2]]);
+
+            await Assert.That(component.Status).IsEqualTo(LicenseStatus.Conflict);
+            await Assert.That(Violations(component, "MIT", "ISC")).IsEqualTo(1);
+        }
+    }
+
+    // A detection that offers a license as one choice does not make a declared spelling of it a repetition.
+    // The allow-list has to admit the license itself.
+    [Test]
+    [Arguments("id:MIT|name:License :: OSI Approved :: Apache Software License", "expression:MIT OR Apache-2.0", 1, 0)]
+    [Arguments("id:MIT|name:Apache 2.0", "expression:MIT OR Apache-2.0", 1, 0)]
+    [Arguments("id:MIT|name:Apache 2.0", "expression:MIT OR Apache-2.0 WITH LLVM-exception", 1, 0)]
+    [Arguments("id:MIT|name:Apache 2.0", "expression:MIT AND Apache-2.0", 1, 0)]
+    [Arguments("id:MIT|name:Apache 2.0", null, 1, 1)]
+    public async Task Merge_SpellingThatOnlyADetectionNames_NeedsAnAllowedLicense(string declared, string? detected, int withMit, int withBoth)
+    {
+        var row = Scan(declared, detected);
+        foreach (var component in new[] { Merge(row), Merge(FromLockfile("MIT"), row), Merge(row, FromLockfile("MIT")) })
+        {
+            await Assert.That(Violations(component, "MIT")).IsEqualTo(withMit);
+            await Assert.That(Violations(component, "MIT", "Apache-2.0")).IsEqualTo(withBoth);
+        }
+    }
+
+    // Beside a declaration that Ol read, adding a detection does not turn a failure into a pass. Apache-2.0 is in no
+    // allow-list here: when it is, a detection that names it can show what the declared spelling stands for.
+    [Test]
+    public async Task Merge_AddingADetection_NeverTurnsAFailureIntoAPass()
+    {
+        const string classifier = "name:License :: OSI Approved :: Apache Software License";
+        string?[] declarations = [null, "id:MIT", "id:Apache-2.0", "expression:MIT OR ISC", "id:MIT|id:ISC", classifier, "name:Apache 2.0", "id:MIT|" + classifier, "id:MIT|id:ISC|" + classifier];
+        string?[] detections = [null, "id:MIT", "id:Apache-2.0", "expression:MIT OR ISC", "expression:MIT OR Apache-2.0", "expression:MIT OR ISC OR Apache-2.0", "id:MIT|id:ISC", classifier];
+        string[][] policies = [["MIT"], ["MIT", "ISC"]];
+        var rows = declarations.SelectMany(declared => detections.Select(detected => (Declared: declared, Row: Scan(declared, detected), Alone: Scan(declared, null)))).ToArray();
+        var loosened = new List<string>();
+        foreach (var locked in new[] { "", "MIT OR ISC", "License :: OSI Approved :: Apache Software License" })
+        {
+            var lockfile = locked.Length == 0 ? Scan(null, null) : FromLockfile(locked);
+            foreach (var first in rows)
+            {
+                foreach (var second in rows)
+                {
+                    if (!IsRead(first.Declared) && !IsRead(second.Declared)) continue;
+                    var alone = Merge(lockfile, first.Alone, second.Alone);
+                    var detected = Merge(lockfile, first.Row, second.Row);
+                    foreach (var policy in policies)
+                    {
+                        if (Violations(alone, policy) == 1 && Violations(detected, policy) == 0) loosened.Add($"{locked}: {first.Row.License} and {second.Row.License}, allow {string.Join(", ", policy)}: {detected.Status} {detected.License}");
+                    }
+                }
+            }
+        }
+
+        await Assert.That(loosened).IsEmpty();
+
+        static bool IsRead(string? declared) => declared is not null && !declared.StartsWith("name:", StringComparison.Ordinal);
+    }
+
     // Two detections that contradict each other stay a conflict beside a listing. Other evidence resolves that only
     // when it accounts for both, not when each of them covers it.
     [Test]
@@ -492,6 +564,11 @@ public sealed class ListedLicenseTests
 
         return merged;
     }
+
+    private static ScanComponent FromLockfile(string license) => Scan("id:MIT", null) with
+    {
+        PrimaryCandidate = LicenseCandidateFactory.Create(LicenseCandidateSource.DependencyInput, LicenseCandidateKind.License, Utf8Slice.FromString(license), Spdx, new LicenseEvidence(LicenseEvidenceKind.DependencyInput)),
+    };
 
     private static ScanComponent Scan(string? declared, string? detected)
     {

@@ -120,21 +120,27 @@ internal static class SpdxExpressionRelation
     /// <param name="expression">The normalized expression.</param>
     /// <param name="patterns">Identifiers separated by a space. One that ends in <c>*</c> matches every identifier that starts with it.</param>
     /// <remarks>An exception adds a permission to a license, so an expression that states one still names the license.</remarks>
-    public static bool NamesAny(ReadOnlySpan<byte> expression, ReadOnlySpan<byte> patterns)
+    public static bool NamesAny(ReadOnlySpan<byte> expression, ReadOnlySpan<byte> patterns) => TryTakeNamed(ref expression, patterns, out _);
+
+    /// <summary>Takes the next license that one of the patterns matches, with its exception, and advances <paramref name="remainder"/> past it.</summary>
+    /// <param name="remainder">The normalized expression, or what a previous call left of it.</param>
+    /// <param name="patterns">The patterns, as <see cref="NamesAny"/> reads them.</param>
+    /// <param name="license">The license, or empty when no other matches.</param>
+    public static bool TryTakeNamed(ref ReadOnlySpan<byte> remainder, ReadOnlySpan<byte> patterns, out ReadOnlySpan<byte> license)
     {
-        var remainder = expression;
         while (!remainder.IsEmpty)
         {
-            var license = TakeLicense(ref remainder);
+            license = TakeLicense(ref remainder);
             var exception = license.IndexOf(" WITH "u8);
-            if (exception >= 0) license = Unwrap(license[..exception]);
+            var identifier = exception >= 0 ? Unwrap(license[..exception]) : license;
             foreach (var range in patterns.Split((byte)' '))
             {
                 var pattern = patterns[range];
-                if (pattern.EndsWith("*"u8) ? license.StartsWith(pattern[..^1]) : license.SequenceEqual(pattern)) return true;
+                if (pattern.EndsWith("*"u8) ? identifier.StartsWith(pattern[..^1]) : identifier.SequenceEqual(pattern)) return true;
             }
         }
 
+        license = default;
         return false;
     }
 

@@ -196,6 +196,10 @@ internal static class LicenseRepetition
         return false;
     }
 
+    /// <summary>Takes the next license in an expression that <paramref name="value"/> can stand for.</summary>
+    public static bool TryTakeNamed(ReadOnlySpan<byte> value, ref ReadOnlySpan<byte> remainder, out ReadOnlySpan<byte> license)
+        => SpdxExpressionRelation.TryTakeNamed(ref remainder, Find(value), out license);
+
     private static ReadOnlySpan<byte> Find(ReadOnlySpan<byte> value)
     {
         foreach (var (known, identifiers) in Classifiers)

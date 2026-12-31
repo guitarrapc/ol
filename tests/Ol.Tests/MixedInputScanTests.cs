@@ -106,6 +106,41 @@ public sealed class MixedInputScanTests
     }
 
     /// <summary>
+    /// The report keeps what decides the result: which row lists licenses, and which license was only detected.
+    /// </summary>
+    [Test]
+    [Arguments("""{ "license": { "id": "MIT" } }, { "license": { "id": "ISC" } }""", "MIT OR ISC OR Apache-2.0", true, "conflict", "MIT,ISC", 2)]
+    [Arguments("""{ "license": { "id": "MIT" } }, { "license": { "name": "License :: OSI Approved :: Apache Software License" } }""", "MIT OR ISC OR Apache-2.0", false, "ambiguous", "MIT,ISC", 2)]
+    [Arguments("""{ "license": { "id": "MIT" } }, { "license": { "name": "License :: OSI Approved :: Apache Software License" } }""", "MIT OR ISC OR Apache-2.0", false, "ambiguous", "MIT,ISC,Apache-2.0", 0)]
+    public async Task Check_WithAClassifierThatOnlyADetectionNames_NeedsThatLicenseAllowed(string listed, string detected, bool classifierRow, string status, string allowed, int expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("ol-classifier-").FullName;
+        try
+        {
+            var lockfile = Path.Combine(directory, "package-lock.json");
+            var sbom = Path.Combine(directory, "bom.cdx.json");
+            var report = Path.Combine(directory, "report.json");
+            const string component = """ "type": "library", "name": "example", "version": "1.0.0", "purl": "pkg:npm/example@1.0.0" """;
+            var second = classifierRow ? $$""", { {{component}}, "licenses": [ { "license": { "name": "License :: OSI Approved :: Apache Software License" } } ] }""" : "";
+            await File.WriteAllTextAsync(lockfile, """{ "name": "app", "version": "1.0.0", "lockfileVersion": 3, "packages": { "": { "name": "app", "version": "1.0.0", "dependencies": { "example": "1.0.0" } }, "node_modules/example": { "version": "1.0.0", "license": "MIT OR ISC" } } }""");
+            await File.WriteAllTextAsync(sbom, $$"""{ "bomFormat": "CycloneDX", "specVersion": "1.6", "components": [ { {{component}}, "licenses": [ {{listed}} ], "evidence": { "licenses": [ { "expression": "{{detected}}" } ] } }{{second}} ] }""");
+
+            var root = FindRepositoryRoot();
+            var scan = await RunOlAsync(root, "scan", "--input", lockfile, "--input", sbom, "--no-external-evidence", "--format", "json");
+            await File.WriteAllTextAsync(report, scan.Stdout);
+            var check = await RunOlAsync(root, "check", "--report", report, "--allow-licenses", allowed);
+
+            using var document = JsonDocument.Parse(scan.Stdout);
+            await Assert.That(FindComponents(document, "pkg:npm/example@1.0.0")[0].GetProperty("status").GetString()).IsEqualTo(status);
+            await Assert.That(check.ExitCode).IsEqualTo(expected);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>
     /// The per-component supply answers "which input saw this one"; only the tally answers "was the
     /// second input worth passing", which is the question a combined scan is configured to ask.
     /// </summary>

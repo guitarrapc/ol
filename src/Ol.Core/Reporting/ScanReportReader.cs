@@ -953,7 +953,8 @@ public static class ScanReportReader
     /// </summary>
     /// <remarks>
     /// Only the facts that name a place are restored: the reference a publisher declared, the repository
-    /// license URL GitHub answered with, and the path of a document read from a package. Everything else in the evidence object describes how
+    /// license URL GitHub answered with, and the path of a document read from a package. Whether an SBOM
+    /// declared or detected a license is restored too, because policy reads it. Everything else in the evidence object describes how
     /// the scan reached its answer, and a command evaluating a finished report cannot act on it. Skipping
     /// the whole object was what left <c>check</c> unable to reproduce the mechanism its own scan printed.
     /// </remarks>
@@ -964,6 +965,7 @@ public static class ScanReportReader
         var kind = LicenseEvidenceKind.None;
         var declaredKind = DeclaredLicenseReferenceKind.None;
         var declaredValue = string.Empty;
+        var field = SbomLicenseField.None;
         var licenseUrl = string.Empty;
         var documentPath = string.Empty;
         var documentDeclaredPath = string.Empty;
@@ -984,6 +986,7 @@ public static class ScanReportReader
                 };
             }
             else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
+            else if (reader.ValueTextEquals("field"u8)) field = ParseSbomField(ReadString(ref reader));
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
             else if (reader.ValueTextEquals("path"u8)) documentPath = ReadString(ref reader);
             else if (reader.ValueTextEquals("declaredPath"u8)) documentDeclaredPath = ReadString(ref reader);
@@ -1006,10 +1009,20 @@ public static class ScanReportReader
 
         return new LicenseEvidence(
             kind,
+            SbomField: kind == LicenseEvidenceKind.Sbom ? field : SbomLicenseField.None,
             SourceRepository: sourceRepository,
             DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
             PackageArtifact: packageArtifact);
     }
+
+    private static SbomLicenseField ParseSbomField(string value) => value switch
+    {
+        "licenses" => SbomLicenseField.CycloneDxLicenses,
+        "evidence.licenses" => SbomLicenseField.CycloneDxEvidenceLicenses,
+        "licenseDeclared" => SbomLicenseField.SpdxLicenseDeclared,
+        "licenseConcluded" => SbomLicenseField.SpdxLicenseConcluded,
+        _ => SbomLicenseField.None,
+    };
 
     private static LicenseEvidenceKind ParseEvidenceKind(string value) => value switch
     {

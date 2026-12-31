@@ -196,6 +196,20 @@ internal static class LicenseRepetition
         return false;
     }
 
+    /// <summary>Reports whether <paramref name="value"/> names a license and <paramref name="expression"/> is not that license alone.</summary>
+    /// <remarks>
+    /// The expression can leave the license out, offer another one beside it, or require more. A value Ol does not know,
+    /// and a classifier that names no license, name nothing to compare.
+    /// </remarks>
+    public static bool NamesOtherThan(ReadOnlySpan<byte> value, ReadOnlySpan<byte> expression)
+    {
+        var identifiers = Find(value);
+        if (identifiers.IsEmpty || identifiers.SequenceEqual("*"u8)) return false;
+        var remainder = expression;
+        // An expression that is one license names no other, so the first identifier decides.
+        return !SpdxExpressionRelation.TryTakeNamed(ref remainder, identifiers, out var identifier) || !SpdxExpressionRelation.IsSubsetOf(expression, identifier);
+    }
+
     /// <summary>Takes the next license identifier in an expression that <paramref name="value"/> can stand for.</summary>
     public static bool TryTakeNamed(ReadOnlySpan<byte> value, ref ReadOnlySpan<byte> remainder, out ReadOnlySpan<byte> identifier)
         => SpdxExpressionRelation.TryTakeNamed(ref remainder, Find(value), out identifier);

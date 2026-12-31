@@ -372,8 +372,51 @@ public sealed class ListedLicenseTests
         }
     }
 
-    // Beside a declaration that Ol read, adding a detection does not turn a failure into a pass. Apache-2.0 is in no
-    // allow-list here: when it is, a detection that names it can show what the declared spelling stands for.
+    // A classifier or a known spelling names a license, so a detection alone resolves the component only when it is that
+    // license. Merging a row that states nothing gives the result of the SBOM alone.
+    [Test]
+    [Arguments("name:License :: OSI Approved :: Apache Software License", "expression:MIT OR Apache-2.0", LicenseStatus.Ambiguous, 1, 0)]
+    [Arguments("name:License :: OSI Approved :: Apache Software License", "expression:MIT AND Apache-2.0", LicenseStatus.Ambiguous, 1, 0)]
+    [Arguments("name:License :: OSI Approved :: Apache Software License", "id:MIT", LicenseStatus.Ambiguous, 1, 1)]
+    [Arguments("name:License :: OSI Approved :: Apache Software License", "id:Apache-2.0", LicenseStatus.Matched, 1, 0)]
+    [Arguments("name:License :: OSI Approved :: Apache Software License", "expression:Apache-2.0 OR Apache-2.0", LicenseStatus.Matched, 1, 0)]
+    [Arguments("name:License :: OSI Approved :: GNU General Public License v3 (GPLv3)", "expression:MIT OR GPL-3.0-only", LicenseStatus.Invalid, 1, 1)]
+    [Arguments("name:Apache 2.0", "expression:MIT OR Apache-2.0", LicenseStatus.Ambiguous, 1, 0)]
+    [Arguments("name:Apache 2.0", "id:MIT", LicenseStatus.Ambiguous, 1, 1)]
+    // It names no license, so nothing contradicts the detection.
+    [Arguments("name:License :: OSI Approved", "id:MIT", LicenseStatus.Matched, 0, 0)]
+    // Ol does not know what it stands for.
+    [Arguments("name:Example License", "id:MIT", LicenseStatus.Matched, 0, 0)]
+    public async Task Merge_DetectionBesideOneKnownSpelling_ResolvesOnlyThatLicense(string declared, string detected, LicenseStatus expected, int withMit, int withBoth)
+    {
+        var row = Scan(declared, detected);
+        var empty = Scan(null, null);
+        foreach (var component in new[] { Merge(row), Merge(empty, row), Merge(row, empty) })
+        {
+            await Assert.That(component.Status).IsEqualTo(expected);
+            await Assert.That(Violations(component, "MIT")).IsEqualTo(withMit);
+            await Assert.That(Violations(component, "MIT", "Apache-2.0")).IsEqualTo(withBoth);
+        }
+    }
+
+    // Other evidence can still state the choice. It cannot state MIT alone, because the declaration names Apache-2.0.
+    [Test]
+    [Arguments("MIT OR Apache-2.0", LicenseStatus.Matched, 0)]
+    [Arguments("Apache-2.0", LicenseStatus.Conflict, 1)]
+    [Arguments("MIT", LicenseStatus.Conflict, 1)]
+    public async Task Merge_KnownSpellingAndDetectedChoiceBesideOtherEvidence_FollowsThatEvidence(string other, LicenseStatus expected, int violations)
+    {
+        var row = Scan("name:License :: OSI Approved :: Apache Software License", "expression:MIT OR Apache-2.0");
+        foreach (var component in new[] { Merge(FromLockfile(other), row), Merge(row, FromLockfile(other)) })
+        {
+            await Assert.That(component.Status).IsEqualTo(expected);
+            await Assert.That(Violations(component, "MIT")).IsEqualTo(violations);
+        }
+    }
+
+    // Beside a declaration that Ol read, or whose spelling it knows, adding a detection does not turn a failure into a
+    // pass. Apache-2.0 is in no allow-list here: when it is, a detection that names it can show what the declared
+    // spelling stands for.
     [Test]
     public async Task Merge_AddingADetection_NeverTurnsAFailureIntoAPass()
     {
@@ -390,7 +433,7 @@ public sealed class ListedLicenseTests
             {
                 foreach (var second in rows)
                 {
-                    if (!IsRead(first.Declared) && !IsRead(second.Declared)) continue;
+                    if (first.Declared is null && second.Declared is null && !locked.StartsWith("License ::", StringComparison.Ordinal)) continue;
                     var alone = Merge(lockfile, first.Alone, second.Alone);
                     var detected = Merge(lockfile, first.Row, second.Row);
                     foreach (var policy in policies)
@@ -402,8 +445,6 @@ public sealed class ListedLicenseTests
         }
 
         await Assert.That(loosened).IsEmpty();
-
-        static bool IsRead(string? declared) => declared is not null && !declared.StartsWith("name:", StringComparison.Ordinal);
     }
 
     // Two detections that contradict each other stay a conflict beside a listing. Other evidence resolves that only

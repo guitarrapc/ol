@@ -1,4 +1,6 @@
-﻿namespace Ol.Core.Spdx;
+﻿using System.Buffers;
+
+namespace Ol.Core.Spdx;
 
 /// <summary>Finds text of another license in a document that one template already matched.</summary>
 /// <remarks>
@@ -84,15 +86,18 @@ internal static class SpdxLicenseTextPassages
         set = grown;
     }
 
-    private static bool Contains(ulong[] set, ulong run)
+    private static bool Contains(ulong[] set, ulong run) => Find(set, run) >= 0;
+
+    /// <summary>Finds the slot of a run, or returns a negative number when the set does not have it.</summary>
+    private static int Find(ulong[] set, ulong run)
     {
         var stored = Stored(run);
         for (var slot = Slot(set, run); set[slot] != 0; slot = (slot + 1) & (set.Length - 1))
         {
-            if (set[slot] == stored) return true;
+            if (set[slot] == stored) return slot;
         }
 
-        return false;
+        return -1;
     }
 
     private static ulong Stored(ulong run) => run == 0 ? 1 : run;
@@ -111,8 +116,10 @@ internal static class SpdxLicenseTextPassages
     /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
     /// <param name="own">The matched template's runs of <see cref="OwnLength"/> words, as <see cref="AddRuns"/> stores them.</param>
     /// <param name="passages">The source of every template's runs of <see cref="PassageLength"/> words, read only when the document has that many consecutive unexplained words.</param>
-    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages)
+    /// <param name="holdsOtherWords">Whether the document holds <see cref="PassageLength"/> consecutive unexplained words, which no template needs to have.</param>
+    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages, out bool holdsOtherWords)
     {
+        holdsOtherWords = false;
         const int window = (2 * PassageLength) + OwnLength - 2;
         var count = wordBounds.Length / 2;
         Span<bool> explained = stackalloc bool[window];
@@ -137,12 +144,38 @@ internal static class SpdxLicenseTextPassages
             {
                 unexplained = words[word - first] ? 0 : unexplained + 1;
                 if (unexplained < PassageLength) continue;
+                holdsOtherWords = true;
                 all ??= passages();
                 if (Contains(all, HashRun(foldedText, wordBounds, word + 1 - PassageLength, PassageLength))) return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>Tests whether a document holds at least half of a template's runs of <see cref="OwnLength"/> words.</summary>
+    /// <remarks>A run that the document repeats counts once, so a repeated notice does not add up to the text.</remarks>
+    /// <param name="foldedText">The folded document.</param>
+    /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
+    /// <param name="own">The template's runs, as <see cref="AddRuns"/> stores them.</param>
+    public static bool HoldsHalf(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own)
+    {
+        var missing = (own.Length - own.AsSpan().Count(0UL) + 1) / 2;
+        // A document with fewer runs than that cannot hold them.
+        var runs = (wordBounds.Length / 2) - OwnLength + 1;
+        if (missing == 0 || runs < missing) return false;
+        var held = ArrayPool<bool>.Shared.Rent(own.Length);
+        held.AsSpan(0, own.Length).Clear();
+        for (var run = 0; run < runs && missing != 0; run++)
+        {
+            var slot = Find(own, HashRun(foldedText, wordBounds, run, OwnLength));
+            if (slot < 0 || held[slot]) continue;
+            held[slot] = true;
+            missing--;
+        }
+
+        ArrayPool<bool>.Shared.Return(held);
+        return missing == 0;
     }
 
     private static ulong HashRun(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, int first, int length)

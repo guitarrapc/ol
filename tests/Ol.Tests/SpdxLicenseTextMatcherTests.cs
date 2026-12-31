@@ -2010,6 +2010,89 @@ public sealed class SpdxLicenseTextMatcherTests
         await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(second + "\n\n" + first), out _)).IsFalse();
     }
 
+    private const string CommonsClause = """
+        "Commons Clause" License Condition v1.0
+
+        The Software is provided to you by the Licensor under the License, as defined below, subject to the following condition.
+
+        Without limiting other conditions in the License, the grant of rights under the License will not include, and the License does not grant to you, the right to Sell the Software.
+        """;
+
+    private static string ReadApacheText()
+        => RenderTemplate(ReadBundledTemplates().Single(template => template.LicenseId == "Apache-2.0").Template, keepOptional: true, static () => false);
+
+    [Test]
+    [Arguments("before")]
+    [Arguments("between")]
+    [Arguments("after")]
+    public async Task Match_TextNamingItsOwnUrlWithTermsOfNoTemplate_ResolvesNothing(string place)
+    {
+        // No SPDX template states these terms, so the passage rule does not see them, and the text contains its own URL.
+        var apache = ReadApacheText();
+        var middle = apache.IndexOf("4. Redistribution", StringComparison.Ordinal);
+        await Assert.That(middle).IsGreaterThan(0);
+        var text = place switch
+        {
+            "before" => $"{CommonsClause}\n\n{apache}",
+            "between" => $"{apache[..middle]}{CommonsClause}\n\n{apache[middle..]}",
+            _ => $"{apache}\n\n{CommonsClause}",
+        };
+
+        await Assert.That(SpdxData.Load(null).Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+        await Assert.That(SpdxData.Load(null, strict: true).Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
+    [Test]
+    // The longest copyright notice measured beside a complete Apache-2.0 text has 13 words.
+    [Arguments("Copyright 2025 Cosmos Labs\nCopyright Cosmos-SDK Authors\nCopyright 2016 All in Bits, Inc.", true)]
+    [Arguments("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen", true)]
+    [Arguments("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen", false)]
+    public async Task Match_TextNamingItsOwnUrlWithOtherWords_ResolvesUpToFifteenOfThem(string other, bool expected)
+    {
+        var matcher = SpdxData.Load(null).Matcher;
+        var text = ReadApacheText() + "\n\n" + other;
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId, out var kind)).IsEqualTo(expected);
+        await Assert.That(licenseId).IsEqualTo(expected ? "Apache-2.0" : string.Empty);
+        await Assert.That(kind).IsEqualTo(expected ? SpdxLicenseTextMatchKind.DeclaredUrl : SpdxLicenseTextMatchKind.None);
+    }
+
+    [Test]
+    public async Task Match_HalfOfATextNamingItsUrlWithOtherWords_ResolvesNothingWhereverTheTextStarts()
+    {
+        // These two paragraphs hold 103 of the 196 runs of 5 words in the Unlicense template.
+        const string text = """
+            Anyone is free to copy, modify, publish, use, compile, sell, or distribute this software, either in source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means.
+
+            In jurisdictions that recognize copyright laws, the author or authors of this software dedicate any and all copyright interest in the software to the public domain. We make this dedication for the benefit of the public at large and to the detriment of our heirs and successors. We intend this dedication to be an overt act of relinquishment in perpetuity of all present and future rights to this software under copyright law.
+
+            https://unlicense.org/
+            """;
+        const string restriction = "Commercial use by a company that sells a product based on this software is strictly prohibited by the author.";
+        var matcher = SpdxData.Load(null).Matcher;
+
+        for (var words = 0; words < 12; words++)
+        {
+            var document = string.Concat(Enumerable.Repeat("Terms ", words)) + text;
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var licenseId)).IsTrue();
+            await Assert.That(licenseId).IsEqualTo("Unlicense");
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document + "\n" + restriction), out _)).IsFalse();
+        }
+    }
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(10)]
+    [Arguments(100)]
+    public async Task Match_NoticeNamingAUrlWithOtherWords_ResolvesThatLicense(int repetitions)
+    {
+        // A notice does not reproduce the license, however often it is repeated, so the words around it are not measured against the license's text.
+        var text = string.Join("\n\n", Enumerable.Repeat(ApacheNotice, repetitions)) + "\n\nThis product includes software that was written by the authors who are listed in the file that is part of every source distribution.";
+
+        await Assert.That(SpdxData.Load(null).Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Apache-2.0");
+    }
+
     [Test]
     public async Task Match_TwoDeclaredUrlsNamingDifferentLicenses_ResolvesNothing()
     {

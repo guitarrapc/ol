@@ -122,17 +122,17 @@ internal static class SpdxExpressionRelation
     /// <remarks>An exception adds a permission to a license, so an expression that states one still names the license.</remarks>
     public static bool NamesAny(ReadOnlySpan<byte> expression, ReadOnlySpan<byte> patterns) => TryTakeNamed(ref expression, patterns, out _);
 
-    /// <summary>Takes the next license that one of the patterns matches, with its exception, and advances <paramref name="remainder"/> past it.</summary>
+    /// <summary>Takes the next license identifier that one of the patterns matches and advances <paramref name="remainder"/> past it.</summary>
     /// <param name="remainder">The normalized expression, or what a previous call left of it.</param>
     /// <param name="patterns">The patterns, as <see cref="NamesAny"/> reads them.</param>
-    /// <param name="license">The license, or empty when no other matches.</param>
-    public static bool TryTakeNamed(ref ReadOnlySpan<byte> remainder, ReadOnlySpan<byte> patterns, out ReadOnlySpan<byte> license)
+    /// <param name="identifier">The identifier without parentheses or an exception, or empty when no other matches.</param>
+    public static bool TryTakeNamed(ref ReadOnlySpan<byte> remainder, ReadOnlySpan<byte> patterns, out ReadOnlySpan<byte> identifier)
     {
         while (!remainder.IsEmpty)
         {
-            license = TakeLicense(ref remainder);
-            var exception = license.IndexOf(" WITH "u8);
-            var identifier = exception >= 0 ? Unwrap(license[..exception]) : license;
+            identifier = TakeLicense(ref remainder);
+            var exception = identifier.IndexOf(" WITH "u8);
+            if (exception >= 0) identifier = Unwrap(identifier[..exception]);
             foreach (var range in patterns.Split((byte)' '))
             {
                 var pattern = patterns[range];
@@ -140,7 +140,7 @@ internal static class SpdxExpressionRelation
             }
         }
 
-        license = default;
+        identifier = default;
         return false;
     }
 

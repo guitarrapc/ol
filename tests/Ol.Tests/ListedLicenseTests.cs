@@ -357,6 +357,9 @@ public sealed class ListedLicenseTests
     [Arguments("id:MIT|name:License :: OSI Approved :: Apache Software License", "expression:MIT OR Apache-2.0", 1, 0)]
     [Arguments("id:MIT|name:Apache 2.0", "expression:MIT OR Apache-2.0", 1, 0)]
     [Arguments("id:MIT|name:Apache 2.0", "expression:MIT OR Apache-2.0 WITH LLVM-exception", 1, 0)]
+    [Arguments("id:MIT|name:Apache 2.0", "expression:MIT OR (Apache-2.0) WITH LLVM-exception", 1, 0)]
+    [Arguments("id:MIT|name:Apache 2.0", "expression:MIT OR ((Apache-2.0) WITH LLVM-exception)", 1, 0)]
+    [Arguments("id:MIT|name:Apache 2.0", "expression:MIT OR (ISC AND (Apache-2.0))", 1, 0)]
     [Arguments("id:MIT|name:Apache 2.0", "expression:MIT AND Apache-2.0", 1, 0)]
     [Arguments("id:MIT|name:Apache 2.0", null, 1, 1)]
     public async Task Merge_SpellingThatOnlyADetectionNames_NeedsAnAllowedLicense(string declared, string? detected, int withMit, int withBoth)

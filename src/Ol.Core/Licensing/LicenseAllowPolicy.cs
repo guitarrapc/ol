@@ -444,9 +444,9 @@ public sealed class LicenseAllowPolicy
 
     private bool IsNamedLicenseAllowed(ReadOnlySpan<byte> value, ReadOnlySpan<byte> expression)
     {
-        while (LicenseRepetition.TryTakeNamed(value, ref expression, out var license))
+        while (LicenseRepetition.TryTakeNamed(value, ref expression, out var identifier))
         {
-            if (SpdxExpression.TryEvaluatePolicy(license, spdxLicenseIndex, allowedLicenses, out var allowed) && allowed) return true;
+            if (SpdxExpression.TryEvaluatePolicy(identifier, spdxLicenseIndex, allowedLicenses, out var allowed) && allowed) return true;
         }
 
         return false;

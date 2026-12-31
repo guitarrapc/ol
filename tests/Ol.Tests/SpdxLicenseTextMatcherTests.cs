@@ -2058,10 +2058,13 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
-    public async Task Match_NoticeNamingAUrlWithOtherWords_ResolvesThatLicense()
+    [Arguments(1)]
+    [Arguments(10)]
+    [Arguments(100)]
+    public async Task Match_NoticeNamingAUrlWithOtherWords_ResolvesThatLicense(int repetitions)
     {
-        // A notice does not reproduce the license, so the words around it are not measured against the license's text.
-        var text = ApacheNotice + "\n\nThis product includes software that was written by the authors who are listed in the file that is part of every source distribution.";
+        // A notice does not reproduce the license, however often it is repeated, so the words around it are not measured against the license's text.
+        var text = string.Join("\n\n", Enumerable.Repeat(ApacheNotice, repetitions)) + "\n\nThis product includes software that was written by the authors who are listed in the file that is part of every source distribution.";
 
         await Assert.That(SpdxData.Load(null).Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId)).IsTrue();
         await Assert.That(licenseId).IsEqualTo("Apache-2.0");

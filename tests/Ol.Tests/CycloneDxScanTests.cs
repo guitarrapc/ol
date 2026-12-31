@@ -212,9 +212,11 @@ public sealed class CycloneDxScanTests
     }
 
     [Test]
-    public async Task Scan_CycloneDxLicenseWithNestedObjects_ReadsTheMembersAfterThem()
+    [Arguments("""{ "license": { "text": { "content": "x" }, "properties": [ { "name": "MIT", "acknowledgement": "concluded", "url": "https://example.com/nested" } ], "name": "Custom", "acknowledgement": "declared", "url": "https://example.com/license" } }""")]
+    [Arguments("""{ "license": { "name": "Custom", "acknowledgement": "declared", "url": "https://example.com/license", "text": { "content": "x" }, "properties": [ { "name": "MIT", "acknowledgement": "concluded", "url": "https://example.com/nested" } ] } }""")]
+    public async Task Scan_CycloneDxLicenseWithNestedObjects_ReadsOnlyItsOwnMembers(string entry)
     {
-        var component = ScanLicenseEntry("""{ "license": { "text": { "content": "x" }, "properties": [ { "name": "MIT", "acknowledgement": "concluded", "url": "https://example.com/nested" } ], "name": "Custom", "acknowledgement": "declared", "url": "https://example.com/license" } }""");
+        var component = ScanLicenseEntry(entry);
 
         var candidate = component.GetCandidate(0);
         await Assert.That(candidate.Raw.ToString()).IsEqualTo("Custom");

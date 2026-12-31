@@ -113,8 +113,8 @@ internal static class SpdxLicenseTextPassages
     /// <param name="passages">The source of every template's runs of <see cref="PassageLength"/> words, read only when the document has that many consecutive unexplained words.</param>
     /// <param name="extendsText">
     /// Whether the document holds no such passage, but reproduces the license's text and also holds
-    /// <see cref="PassageLength"/> consecutive unexplained words that no template has. It reproduces the text when the
-    /// tested runs that the template has stand for at least half of the template's runs.
+    /// <see cref="PassageLength"/> consecutive unexplained words that no template has. It reproduces the text when it
+    /// holds at least half of the template's runs, where a run the document repeats counts once.
     /// </param>
     public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages, out bool extendsText)
     {
@@ -158,10 +158,24 @@ internal static class SpdxLicenseTextPassages
         if (holdsOtherWords && ownSamples != 0)
         {
             var ownRuns = own.Length - own.AsSpan().Count(0UL);
-            extendsText = ownSamples * SampleDistance * 2 >= ownRuns;
+            // The tested runs only estimate how much of the template the document holds, and count a repeated notice each time.
+            extendsText = ownSamples * SampleDistance * 2 >= ownRuns && CountDistinctRuns(foldedText, wordBounds, own) * 2 >= ownRuns;
         }
 
         return false;
+    }
+
+    /// <summary>Counts the runs of <see cref="OwnLength"/> words of a set that a document holds, each of them once.</summary>
+    private static int CountDistinctRuns(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own)
+    {
+        var held = new HashSet<ulong>();
+        for (var word = 0; word + OwnLength <= wordBounds.Length / 2; word++)
+        {
+            var run = HashRun(foldedText, wordBounds, word, OwnLength);
+            if (Contains(own, run)) held.Add(run);
+        }
+
+        return held.Count;
     }
 
     private static ulong HashRun(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, int first, int length)

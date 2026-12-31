@@ -349,7 +349,7 @@ Such a document can also add terms that no SPDX template states, such as the Com
 The rule changed 17 of the 171 answers from resolved to unresolved. Eight of those files hold terms the answer left out, such as the LLVM exception or a directory under another license. Nine state one license and add a longer remark, such as a list of files taken from another project under the same license. That is accepted, because Ol cannot tell such a remark from a restriction, and a component that declares its license still resolves from the declaration. The rule has these limits:
 
 - Fewer than 16 consecutive other words are accepted, so `Commercial use is prohibited.` after the `Apache-2.0` text still resolves `Apache-2.0`.
-- A notice that names the license by URL without reproducing its text is not measured, so other terms beside such a notice still resolve the license.
+- A document that names the license by URL and holds less than half of its text, such as a notice, is not measured, so other terms beside it still resolve the license.
 - A document that a template matches is not measured, so terms that template accepts through a variable stay invisible, as [described above](#contract-spdx-license-text-single-answer).
 - A license the corpus has no template for is not measured.
 

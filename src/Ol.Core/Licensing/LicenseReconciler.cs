@@ -69,9 +69,10 @@ public static class LicenseReconciler
             }
 
             // Every claim, detections included, has to agree before a detection is set aside. Beside a declaration that
-            // Ol read, the result is then what the other evidence states, never what the detections add to it.
+            // Ol read, or whose spelling names another license, the result is then what the other evidence states, never
+            // what the detections add to it.
             var agreed = default(Utf8Slice);
-            if (matchedCount == 1 && hasDeclaration)
+            if (matchedCount == 1 && (hasDeclaration || HoldsKnownSpellingOfAnotherLicense(component, matched[0])))
             {
                 agreed = matched[0];
                 matchedCount = AddStatedExpressions(component, matched);
@@ -227,6 +228,23 @@ public static class LicenseReconciler
         }
 
         return (isListed, false);
+    }
+
+    /// <summary>Tests whether a claim other than a detection is a known spelling of a license, and <paramref name="expression"/> is not that license alone.</summary>
+    /// <remarks>
+    /// Ol resolves no such spelling, but knows which license it names. Letting the detection resolve the component let
+    /// one that declares the Apache classifier pass as MIT because its producer detected MIT OR Apache-2.0.
+    /// </remarks>
+    private static bool HoldsKnownSpellingOfAnotherLicense(in ScanComponent component, Utf8Slice expression)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var candidate = component.GetCandidate(i);
+            if (candidate.Normalized.IsEmpty || IsRead(candidate) || candidate.Evidence.SbomField == SbomLicenseField.CycloneDxEvidenceLicenses) continue;
+            if (LicenseRepetition.NamesOtherThan(candidate.Raw.Span, expression.Span)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>Records the expressions that anything other than a detection states.</summary>

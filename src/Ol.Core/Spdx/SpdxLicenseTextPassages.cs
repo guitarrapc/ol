@@ -111,15 +111,27 @@ internal static class SpdxLicenseTextPassages
     /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
     /// <param name="own">The matched template's runs of <see cref="OwnLength"/> words, as <see cref="AddRuns"/> stores them.</param>
     /// <param name="passages">The source of every template's runs of <see cref="PassageLength"/> words, read only when the document has that many consecutive unexplained words.</param>
-    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages)
+    /// <param name="extendsText">
+    /// Whether the document holds no such passage, but reproduces the license's text and also holds
+    /// <see cref="PassageLength"/> consecutive unexplained words that no template has. It reproduces the text when the
+    /// tested runs that the template has stand for at least half of the template's runs.
+    /// </param>
+    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages, out bool extendsText)
     {
+        extendsText = false;
         const int window = (2 * PassageLength) + OwnLength - 2;
         var count = wordBounds.Length / 2;
         Span<bool> explained = stackalloc bool[window];
         ulong[]? all = null;
+        var ownSamples = 0;
+        var holdsOtherWords = false;
         for (var sample = 0; sample + OwnLength <= count; sample += SampleDistance)
         {
-            if (Contains(own, HashRun(foldedText, wordBounds, sample, OwnLength))) continue;
+            if (Contains(own, HashRun(foldedText, wordBounds, sample, OwnLength)))
+            {
+                ownSamples++;
+                continue;
+            }
 
             // Every passage that holds this run lies in these words.
             var first = Math.Max(0, sample - (PassageLength - OwnLength));
@@ -137,9 +149,16 @@ internal static class SpdxLicenseTextPassages
             {
                 unexplained = words[word - first] ? 0 : unexplained + 1;
                 if (unexplained < PassageLength) continue;
+                holdsOtherWords = true;
                 all ??= passages();
                 if (Contains(all, HashRun(foldedText, wordBounds, word + 1 - PassageLength, PassageLength))) return true;
             }
+        }
+
+        if (holdsOtherWords && ownSamples != 0)
+        {
+            var ownRuns = own.Length - own.AsSpan().Count(0UL);
+            extendsText = ownSamples * SampleDistance * 2 >= ownRuns;
         }
 
         return false;

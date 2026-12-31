@@ -2010,6 +2010,63 @@ public sealed class SpdxLicenseTextMatcherTests
         await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(second + "\n\n" + first), out _)).IsFalse();
     }
 
+    private const string CommonsClause = """
+        "Commons Clause" License Condition v1.0
+
+        The Software is provided to you by the Licensor under the License, as defined below, subject to the following condition.
+
+        Without limiting other conditions in the License, the grant of rights under the License will not include, and the License does not grant to you, the right to Sell the Software.
+        """;
+
+    private static string ReadApacheText()
+        => RenderTemplate(ReadBundledTemplates().Single(template => template.LicenseId == "Apache-2.0").Template, keepOptional: true, static () => false);
+
+    [Test]
+    [Arguments("before")]
+    [Arguments("between")]
+    [Arguments("after")]
+    public async Task Match_TextNamingItsOwnUrlWithTermsOfNoTemplate_ResolvesNothing(string place)
+    {
+        // No SPDX template states these terms, so the passage rule does not see them, and the text contains its own URL.
+        var apache = ReadApacheText();
+        var middle = apache.IndexOf("4. Redistribution", StringComparison.Ordinal);
+        await Assert.That(middle).IsGreaterThan(0);
+        var text = place switch
+        {
+            "before" => $"{CommonsClause}\n\n{apache}",
+            "between" => $"{apache[..middle]}{CommonsClause}\n\n{apache[middle..]}",
+            _ => $"{apache}\n\n{CommonsClause}",
+        };
+
+        await Assert.That(SpdxData.Load(null).Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+        await Assert.That(SpdxData.Load(null, strict: true).Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
+    [Test]
+    // The longest copyright notice measured beside a complete Apache-2.0 text has 13 words.
+    [Arguments("Copyright 2025 Cosmos Labs\nCopyright Cosmos-SDK Authors\nCopyright 2016 All in Bits, Inc.", true)]
+    [Arguments("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen", true)]
+    [Arguments("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen", false)]
+    public async Task Match_TextNamingItsOwnUrlWithOtherWords_ResolvesUpToFifteenOfThem(string other, bool expected)
+    {
+        var matcher = SpdxData.Load(null).Matcher;
+        var text = ReadApacheText() + "\n\n" + other;
+
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId, out var kind)).IsEqualTo(expected);
+        await Assert.That(licenseId).IsEqualTo(expected ? "Apache-2.0" : string.Empty);
+        await Assert.That(kind).IsEqualTo(expected ? SpdxLicenseTextMatchKind.DeclaredUrl : SpdxLicenseTextMatchKind.None);
+    }
+
+    [Test]
+    public async Task Match_NoticeNamingAUrlWithOtherWords_ResolvesThatLicense()
+    {
+        // A notice does not reproduce the license, so the words around it are not measured against the license's text.
+        var text = ApacheNotice + "\n\nThis product includes software that was written by the authors who are listed in the file that is part of every source distribution.";
+
+        await Assert.That(SpdxData.Load(null).Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId)).IsTrue();
+        await Assert.That(licenseId).IsEqualTo("Apache-2.0");
+    }
+
     [Test]
     public async Task Match_TwoDeclaredUrlsNamingDifferentLicenses_ResolvesNothing()
     {

@@ -44,3 +44,7 @@ Prefer data-oriented design with explicit types and explicit side-effect boundar
 ## What is this project?
 
 ol is a command-line tool for license compliance and SPDX validation. It scans SBOMs, package metadata, and GitHub License to produce a license report.
+
+## License decisions
+
+Before changing how Ol detects, reconciles, or checks licenses, read the [principles](.github/docs/specs/resolution.md#principles). They are the basis for accepting or rejecting a rule. When a change closes a gap, update that document too.

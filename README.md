@@ -26,6 +26,15 @@ ol does not resolve dependencies. Ecosystem-native resolution is the most reliab
 - a CycloneDX or SPDX JSON SBOM; or
 - a lockfile or resolved package-manager output from npm, Cargo, NuGet, or another supported ecosystem, such as `package-lock.json`, `cargo-metadata.json`, or `project.assets.json`.
 
+### License decision principles
+
+- **Conclude only what the evidence establishes.** Recognizing part of a license document, or a license URL in it, does not identify the whole document.
+- **Do not invent a relation.** Licenses are joined with `AND` or `OR` only when evidence says so.
+- **Contradicting evidence does not turn a failure into a pass**, and the order of evidence does not change the result.
+- **Show what could not be confirmed.** The user decides whether it is acceptable.
+
+These are goals, and the current version does not meet all of them. See the [full principles](.github/docs/specs/resolution.md#principles), [what `matched` and exit code `0` guarantee](.github/docs/specs/resolution.md#guarantees), and the [known gaps](.github/docs/specs/resolution.md#conformance).
+
 ## Quick start
 
 Download the asset for your OS from GitHub Releases, then place `ol` (or `ol.exe` on Windows) where you want.

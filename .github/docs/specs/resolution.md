@@ -69,6 +69,8 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 ## Principles
 
+These are part of the target. [Conformance](#conformance) lists where current behavior falls short.
+
 1. **Conclude only what the evidence establishes.** Identifying a part of a document is not identifying the whole.
 2. **Do not promote evidence that failed.** When the text of a document fails to match, weaker information in it, such as a URL, does not resolve the license. Independent evidence still can.
 3. **Judge unexplained text the same way wherever it stands**, unless a stated rule accepts a specific form in a specific place.

@@ -1570,7 +1570,7 @@ public sealed class SpdxLicenseTextMatcherTests
     [Test]
     public async Task Match_EveryBundledTextWithAToleratedDifference_NeverResolvesAnotherLicense()
     {
-        string[] kinds = ["final period", "emphasis", "noninfringement", "deeper headings", "bold"];
+        string[] kinds = ["final period", "emphasis", "noninfringement", "deeper headings", "bold", "brackets"];
         var tolerant = CreateBundledMatcher();
         var strict = CreateBundledMatcher(strict: true);
         var differences = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
@@ -1603,7 +1603,7 @@ public sealed class SpdxLicenseTextMatcherTests
         await Assert.That(string.Join('\n', strictDifferences.Keys.Order(StringComparer.Ordinal))).IsEqualTo("");
         for (var i = 0; i < kinds.Length; i++)
         {
-            await Assert.That(tolerated[i]).IsGreaterThan(kinds[i] == "deeper headings" ? 5 : 300);
+            await Assert.That(tolerated[i]).IsGreaterThan(kinds[i] switch { "brackets" => 0, "deeper headings" => 5, _ => 300 }).Because(kinds[i]);
         }
 
         static string Resolve(SpdxLicenseTextMatcher matcher, string text)
@@ -1618,6 +1618,7 @@ public sealed class SpdxLicenseTextMatcherTests
         "final period" => Regex.Replace(text, @"\s*\.\s*\z", ""),
         "emphasis" => Regex.Replace(text, "[\"\u201c\u201d]([^\"\u201c\u201d\n]+)[\"\u201c\u201d]", "*$1*"),
         "noninfringement" => Regex.Replace(text, "non-?infringement", static match => match.Value.Contains('-') ? "noninfringement" : "NON-INFRINGEMENT", RegexOptions.IgnoreCase),
+        "brackets" => text.Replace("[]", "{}", StringComparison.Ordinal),
         _ => Present(text, difference),
     };
 

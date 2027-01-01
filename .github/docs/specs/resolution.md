@@ -80,7 +80,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 ## Expected Results
 
-**Declared** is the value the package supplies: an independent declaration, or a reference to a document. **Today** is the current result for a synthetic npm package without registry or GitHub evidence. **Bold** marks a gap. "Reported" means reported as unconfirmed. `LicenseDocumentExpectationTests` records the same two answers for twelve real documents that a template accepts.
+**Declared** is the value the package supplies: an independent declaration, or a reference to a document. **Today** is the current result for a synthetic npm package without registry or GitHub evidence. **Bold** marks a gap. "Reported" means reported as unconfirmed. `LicenseDocumentExpectationTests` records both for a package that declares nothing and ships one of twelve real documents that a template accepts.
 
 ### Documents
 

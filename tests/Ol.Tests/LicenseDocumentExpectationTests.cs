@@ -1,3 +1,6 @@
+using Ol.Core;
+using Ol.Core.Licensing;
+using Ol.Core.PackageManagers;
 using Ol.Core.Spdx;
 
 namespace Ol.Tests;
@@ -6,8 +9,9 @@ namespace Ol.Tests;
 /// <remarks>
 /// They are what 29 package versions without a declared license ship, found by comparing 2,863 license files with the text of
 /// the license they resolve. <c>.github/docs/specs/resolution.md</c> says what a document must explain before it
-/// alone establishes a license. Ol does not meet that yet, so each document states the answer it should get and the
-/// answer it gets. A change that closes a gap fails here and has to remove the recorded gap.
+/// alone establishes a license. Ol does not meet that yet, so each document states the license that a package without
+/// a declaration should resolve from it and the one it resolves. The package is asked and not the matcher, because a
+/// license may be detected without resolving the package. A change that closes a gap fails here and has to remove the recorded gap.
 /// </remarks>
 public class LicenseDocumentExpectationTests
 {
@@ -31,15 +35,28 @@ public class LicenseDocumentExpectationTests
     // Only the license. The name of the holder stands where the template has a variable.
     [Arguments("gonum-tools", "BSD-3-Clause", "BSD-3-Clause")]
     [Arguments("goautoneg", "BSD-3-Clause", "BSD-3-Clause")]
-    public async Task Match_DocumentStatingMoreThanALicense_ResolvesTheRecordedAnswer(string document, string expected, string today)
+    public async Task Collect_PackageWithOnlyADocument_ResolvesTheRecordedAnswer(string document, string expected, string today)
     {
-        var text = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "license-documents", document + ".txt"));
+        var directory = Directory.CreateTempSubdirectory("ol-document-");
+        try
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "license-documents", document + ".txt"), Path.Combine(directory.FullName, "LICENSE"));
+            ScanComponent[] components = [new(document, "1.0.0", default, "npm", DependencyType.Direct, LicenseStatus.Unknown, $"pkg:npm/{document}@1.0.0", default, default, [])];
+            var spdx = SpdxData.Load(null);
 
-        SpdxData.Load(null).Matcher.TryMatch(text, out var licenseId, out var kind);
+            var summary = PackageArtifactDocumentCollector.CollectConventional(directory.FullName, components, 0, spdx.Matcher, spdx.Index);
 
-        await Assert.That(licenseId).IsEqualTo(today).Because(expected == today
-            ? "this document establishes the license"
-            : $"the recorded gap is '{today}'; when Ol answers '{expected}', record that as the answer of today");
-        await Assert.That(kind).IsEqualTo(SpdxLicenseTextMatchKind.Template);
+            await Assert.That(summary.DocumentCount).IsEqualTo(1);
+            await Assert.That(components[0].License.ToString()).IsEqualTo(today).Because(expected == today
+                ? "this document establishes the license"
+                : $"the recorded gap is '{today}'; when a package resolves '{expected}', record that as the answer of today");
+            await Assert.That(components[0].Status).IsEqualTo(today == Nothing ? LicenseStatus.Unknown : LicenseStatus.Matched);
+            // The URL inside a document can name a license too, and these documents are here for the template.
+            await Assert.That(components[0].PrimaryCandidate.Evidence.PackageArtifact!.Matcher).IsEqualTo("spdx-template");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 }

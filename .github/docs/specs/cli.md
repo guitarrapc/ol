@@ -26,7 +26,7 @@ Ol uses four exit codes:
 | `2` | `check` completed successfully and found one or more policy violations. |
 | `3` | `check` completed successfully but proved nothing, because every finding is a collection failure or the report states its input declared no resolved dependencies. |
 
-Exit codes `2` and `3` belong only to policy results. `scan` and `diff` do not use changes or unresolved components as an alternate failure code.
+Exit codes `2` and `3` belong only to policy results. What `0` from `check` guarantees is defined in [License Resolution Guarantees](resolution.md#contract-guarantee-exit-zero). `scan` and `diff` do not use changes or unresolved components as an alternate failure code.
 
 `3` exists because the three states a CI job must tell apart are "fix the pipeline", "fix the dependency", and "try again". A component whose evidence could not be collected proves nothing about its license, so reporting it as a policy violation would make a registry outage indistinguishable from a forbidden license. It is not exit `1` either: the command ran, produced a complete report, and component-level collection failures are best-effort results rather than command failures. A run is inconclusive only when **every** violation is a collection failure; one genuine finding alongside them yields `2`, because a real violation is the more actionable fact. Status `error` cannot be acknowledged into a baseline, so a baseline never converts an inconclusive run into a pass.
 

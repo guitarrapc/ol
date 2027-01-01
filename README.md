@@ -650,6 +650,7 @@ It covers .NET/NuGet, JavaScript, Rust, Go, Python, PHP/Composer, Ruby/Bundler, 
 - [Design principles](.github/docs/DESIGN.md)
 - [Architecture](.github/docs/Architecture.md)
 - [CLI and report specification](.github/docs/specs/cli.md)
+- [License resolution guarantees](.github/docs/specs/resolution.md)
 - [SPDX specification](.github/docs/specs/spdx.md)
 - [Package-manager evidence specification](.github/docs/specs/packagemanager.md)
 - [Source-repository evidence specification](.github/docs/specs/source.md)

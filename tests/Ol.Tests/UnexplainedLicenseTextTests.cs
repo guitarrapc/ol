@@ -70,6 +70,7 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments($"{Notice} <jane@example.com> (https://example.com/?a=b)")]
     [Arguments("Copyright (c) 2015-2024 Example, Inc. and its affiliates. All rights reserved.")]
     [Arguments("Copyright (c) 2015 J. R. Doe, Example Inc., Example GmbH & Co. KG")]
+    [Arguments("Copyright 2024 J. Doe and contributors. Copyright (c) 2020 John Doe. Portions Copyright 2019 X. All rights reserved. MIT License.\nCopyright 2024 J. van Doe\nCopyright 2024 Jane D. Doe, J. Doe <j@example.com>\nCopyright 2024 Yahoo! Inc. or its affiliates\nCopyright 2024 Example, Inc. dba Sentry\nCopyright 2024 Example, Inc. (aka Expo)\nCopyright 2024 Example Corp. <foo@example.com> (https://example.com) and contributors\nCopyright 2024 Example, z. s. p. o. and Institute of Science\nCopyright 2024 Example Inc. and the Example contributors")]
     [Arguments("Copyright The Example Authors\nCopyright by Jane Doe\nCopyright 2020 jane doe\n(c) 2024 Jane Doe\n© Jane Doe\n© Microsoft\n©Microsoft\nCopyright © Microsoft")]
     [Arguments($"{Notice}\nCopyright © 2020 John Doe\nPortions Copyright 2019 Example Ltd.\nAll rights reserved.")]
     public async Task TryIdentify_TitleNoticeAndAddress_AreExplained(string head)
@@ -113,6 +114,53 @@ public sealed class UnexplainedLicenseTextTests
         var address = "https://example.com/" + string.Concat(Enumerable.Repeat("a-", 500_000));
 
         await Assert.That(Identify($"http://www.apache.org/licenses/LICENSE-2.0\n{address}\n{Restriction}")).IsEqualTo(new UnexplainedLicenseText(4, 3, Restriction));
+    }
+
+    /// <summary>A sentence that is found on its own is also found after a notice, whatever the notice ends with.</summary>
+    [Test]
+    [Arguments(Restriction, 4)]
+    [Arguments("commercial use is prohibited", 4)]
+    [Arguments("Copyright notices must be shown in every advertisement", 8)]
+    [Arguments("(c) Commercial use is prohibited", 5)]
+    [Arguments("All rights reserved for commercial use", 6)]
+    [Arguments("https://example.com/terms forbids commercial use", 7)]
+    [Arguments("商用利用は禁止です", 1)]
+    [Arguments("A commercial use is prohibited", 5)]
+    [Arguments("Copying and distribution are prohibited", 5)]
+    [Arguments("La licence interdit toute utilisation commerciale", 6)]
+    [Arguments("10 users may use this", 5)]
+    public async Task TryIdentify_SentenceAfterANotice_IsMeasuredLikeTheSentenceAlone(string sentence, int words)
+    {
+        string[] notices =
+        [
+            Notice, $"{Notice} ©", $"{Notice} (c)", "Copyright 2024 X", "Copyright 2024 J. R. Doe", "Copyright 2024 李", "Copyright 2024 Example Inc", "Copyright 2024 Example Co",
+            "© Microsoft", "(c) 2024", $"{Notice} <jane@example.com>", $"{Notice} https://example.com", $"{Notice}. All rights reserved", $"{Notice}. Copyright 2020 John Doe", "All rights reserved", "MIT License",
+        ];
+        string[] ends = ["\n", "\r", "\r\n", "\u2028", ".\n", ". ", ".  ", ".\t", ".\u00a0", ".\u3000", "! ", "? ", ".) ", ".\" ", "。", "！", "？"];
+        await Assert.That(Identify($"{sentence}\n\n{Grant}")!.Value.WordCount).IsEqualTo(words);
+        var failures = new List<string>();
+        foreach (var notice in notices)
+        {
+            foreach (var end in ends)
+            {
+                if (Identify($"{notice}{end}{sentence}\n\n{Grant}")!.Value.WordCount < words) failures.Add(notice + end + sentence);
+            }
+        }
+
+        await Assert.That(failures).IsEmpty();
+    }
+
+    /// <summary>Notices that fill one long line are read once each, and not again for every notice before them.</summary>
+    [Test]
+    [Arguments("All rights reserved ")]
+    [Arguments("Copyright 2024 Jane Doe. ")]
+    [Arguments("J. and the ")]
+    public async Task TryIdentify_NoticesRepeatedInOneLine_AreReadInLinearTime(string repeated)
+    {
+        var watch = Stopwatch.StartNew();
+
+        await Assert.That(Identify($"http://www.apache.org/licenses/LICENSE-2.0\n{Notice}. {string.Concat(Enumerable.Repeat(repeated, 40_000))}")).IsNotNull();
+        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
     }
 
     /// <summary>License text inside an address splits its words into many parts, and each of them belongs to the same address.</summary>
@@ -195,6 +243,9 @@ public sealed class UnexplainedLicenseTextTests
             await Assert.That(review.ExitCode).IsEqualTo(0);
             await Assert.That(review.Stdout).Contains("| With unexplained text in a license document | 1 |");
             await Assert.That(Section(review.Stdout)).Contains("<summary>Show components (1)</summary>");
+            // A line that cannot be read is left out, because no document has a line zero.
+            File.WriteAllText(report, json.Stdout.Replace("\"line\": 1", "\"line\": \"?\"", StringComparison.Ordinal).Replace("\"line\":1", "\"line\":\"?\"", StringComparison.Ordinal));
+            await Assert.That(Rows((await RunOlAsync("check", "--report", report, "--allow-licenses", "MIT", "--verbose")).Stdout)).Contains(Row.Replace("LICENSE:1", "LICENSE", StringComparison.Ordinal));
             await Assert.That(excluded.Stdout).DoesNotContain("unexplained text");
 
             void Install(string name, string document)

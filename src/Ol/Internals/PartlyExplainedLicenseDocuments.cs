@@ -164,7 +164,9 @@ internal static class PartlyExplainedLicenseDocuments
                 if (!TryGetUnexplained(candidate, out var unexplained)) continue;
                 var document = candidate.Evidence.PackageArtifact!;
                 var origin = document.Origin == PackageArtifactOrigin.RepositoryFile ? "repository: " : string.Empty;
-                rows.Add(new Row(index, $"{origin}{document.Path}:{unexplained.Line}", unexplained, path));
+                // A report that Ol did not write can lack the line.
+                var line = unexplained.Line == 0 ? string.Empty : $":{unexplained.Line}";
+                rows.Add(new Row(index, $"{origin}{document.Path}{line}", unexplained, path));
             }
         }
 

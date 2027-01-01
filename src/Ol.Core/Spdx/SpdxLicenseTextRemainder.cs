@@ -35,6 +35,12 @@ internal static class SpdxLicenseTextRemainder
     /// <summary>The words that end in a period inside a name.</summary>
     private static readonly string[] Abbreviations = ["inc", "ltd", "co", "coop", "corp", "llc", "jr", "sr", "dr", "st", "pty", "pte", "gmbh", "kg", "plc", "al"];
 
+    /// <summary>The words without capitals that stand inside a name or join two of them.</summary>
+    private static readonly string[] NameConnectors = ["and", "or", "et", "de", "del", "der", "van", "von", "du", "da", "di", "dos", "la", "le", "el", "al", "bin", "ten", "dba", "aka", "the"];
+
+    /// <summary>The words without capitals that stand for holders after <see cref="NameConnectors"/>, as in "and its affiliates".</summary>
+    private static readonly string[] HolderWords = ["contributors", "others", "other", "its", "affiliates", "subsidiaries", "individual"];
+
     /// <summary>Creates the words that a line of a title may hold, for one license.</summary>
     public static HashSet<string> CreateTitle(string licenseId, string licenseName)
     {
@@ -102,7 +108,9 @@ internal static class SpdxLicenseTextRemainder
         first = -1;
         var unexplained = 0;
         // A line of its own is not where a template leaves a name open, such as the one after "Neither the name of".
-        var isName = start != 0 && end != document.Count && !document.HoldsSentenceEnd(start, end);
+        // The marker of a list item does not end a sentence, as in "c. Neither the name of".
+        var nameStart = end - start > 1 && document.IsListMarker(start) ? start + 1 : start;
+        var isName = start != 0 && end != document.Count && document.FindSentenceEnd(nameStart, end) == end;
         for (var lineStart = start; lineStart < end;)
         {
             var lineEnd = lineStart + 1;
@@ -170,20 +178,33 @@ internal static class SpdxLicenseTextRemainder
             return true;
         }
 
-        /// <summary>Tests whether the words are a copyright notice: what it covers, a mark, and names and years without a second sentence.</summary>
+        /// <summary>Tests whether the words are copyright notices. Each sentence has to be one on its own, or a title.</summary>
         public bool IsNotice(int start, int end)
         {
             // The template's own "Copyright" can stand before the words, as in the Apache-2.0 appendix.
-            var mark = start;
-            if (start != 0 && !BreaksLine(start) && IsMark(start - 1)) return !HoldsSentenceEnd(start, end);
-            while (mark < end && !IsMark(mark) && !IsReserved(mark, end)) mark++;
-            if (mark == end || !IsReserved(mark, end) && !NamesAHolder(mark, end)) return false;
-            for (var word = start; word < mark; word++)
+            var continuesNotice = start != 0 && !BreaksLine(start) && IsMark(start - 1);
+            while (start < end)
             {
-                if (!title.Contains(Word(word)) && !Is(word, "portions") && !Is(word, "all")) return false;
+                var sentenceEnd = FindSentenceEnd(start, end);
+                if (!(continuesNotice || IsTitle(start, sentenceEnd) || IsNoticeSentence(start, sentenceEnd))) return false;
+                continuesNotice = false;
+                start = sentenceEnd;
             }
 
-            return !HoldsSentenceEnd(mark, end);
+            return true;
+        }
+
+        /// <summary>Tests whether a sentence states what a notice covers, a mark, and a holder or a year.</summary>
+        private readonly bool IsNoticeSentence(int start, int end)
+        {
+            var mark = start;
+            while (mark < end && !IsMark(mark) && !IsReserved(mark, end))
+            {
+                if (!title.Contains(Word(mark)) && !Is(mark, "portions")) return false;
+                mark++;
+            }
+
+            return mark < end && (IsReserved(mark, end) || NamesAHolder(mark, end));
         }
 
         /// <summary>Tells a notice from a sentence about copyright and from the third item of a list, which begin with the same words.</summary>
@@ -200,30 +221,67 @@ internal static class SpdxLicenseTextRemainder
             return false;
         }
 
-        /// <summary>Tests whether a sentence ends between the words and another one that is not part of a notice follows.</summary>
-        public bool HoldsSentenceEnd(int start, int end)
+        /// <summary>Gets the word after the sentence that begins at a word, or the end when no other sentence follows. "All rights reserved" ends one without a period.</summary>
+        public readonly int FindSentenceEnd(int start, int end)
         {
-            for (var word = start + 1; word < end; word++)
+            for (var word = start; word < end; word++)
             {
-                var gap = Before(word);
-                var endsWithoutSpace = gap.IndexOfAny(UnspacedSentenceEnds) >= 0;
-                if ((!endsWithoutSpace && !EndsSentence(gap)) || IsMark(word) || IsAddress(word) || IsReserved(word, end)) continue;
-                if (endsWithoutSpace) return true;
-                var previous = Word(word - 1);
-                if (previous.Length == 1 && char.IsLetter(previous[0])) continue;
-                // A name goes on after an abbreviation, as in "Inc. or its affiliates".
-                if (IsAbbreviation(previous) && (char.IsLower(Word(word)[0]) || char.IsDigit(Word(word)[0]) || Word(word).Length == 1 || gap.Contains('&'))) continue;
-                if (IsAbbreviation(Word(word))) continue;
-                return true;
+                if (word != start && EndsSentence(Before(word)) && !ContinuesName(word, end)) return word;
+                if (IsReserved(word, end)) return word + 3;
+            }
+
+            return end;
+        }
+
+        /// <summary>Tests whether a word goes on with a name although a period stands before it, as in "J. Doe" and "Example Inc. and its affiliates".</summary>
+        private readonly bool ContinuesName(int word, int end)
+        {
+            if (IsMark(word)) return false;
+            // "Yahoo! Inc."
+            if (IsOneOf(Word(word), Abbreviations)) return true;
+            var gap = Before(word);
+            if (gap.IndexOfAny(UnspacedSentenceEnds) >= 0 || gap.IndexOfAny('!', '?') >= 0) return false;
+            var previous = Word(word - 1);
+            var isInitial = previous.Length == 1 && (char.IsUpper(previous[0]) || char.IsLower(previous[0]));
+            var isAbbreviation = IsOneOf(previous, Abbreviations);
+            if (!isInitial && !isAbbreviation) return false;
+            if (gap.Contains('&') || gap.Contains('<') || JoinsNames(word, end)) return true;
+            if (isAbbreviation && (IsYear(Word(word)) || (Word(word).Length == 1 && IsNamePart(word, end)))) return true;
+            // "z. s. p. o."
+            if (isInitial && Word(word).Length == 1 && word + 1 < end && Before(word + 1).StartsWith(".")) return true;
+            return isInitial && IsNamePart(word, end);
+        }
+
+        /// <summary>Tells a family name or an initial from the first word of a sentence, which goes on without capitals, as in "X. Commercial use is prohibited".</summary>
+        private readonly bool IsNamePart(int word, int end)
+            => char.IsUpper(Word(word)[0])
+            && (word + 1 == end || Before(word + 1).IndexOfAnyExcept(' ', '\t') >= 0 || !char.IsLower(Word(word + 1)[0]) || JoinsNames(word + 1, end));
+
+        /// <summary>Tells "and contributors" and "van Doe" from "and distribution are prohibited".</summary>
+        private readonly bool JoinsNames(int word, int end)
+        {
+            while (word < end && char.IsLower(Word(word)[0]) && IsOneOf(Word(word), NameConnectors))
+            {
+                word++;
+                if (word == end || char.IsUpper(Word(word)[0]) || IsOneOf(Word(word), HolderWords)) return true;
             }
 
             return false;
         }
 
+        private static bool IsYear(ReadOnlySpan<char> word)
+            => word.Length == 4 && (word.StartsWith("19") || word.StartsWith("20")) && char.IsAsciiDigit(word[2]) && char.IsAsciiDigit(word[3]);
+
+        /// <summary>Tests whether a word is a letter or a digit that begins a line and numbers an item, as in "c." and "3)".</summary>
+        public readonly bool IsListMarker(int word)
+            => Word(word).Length == 1 && BreaksLine(word) && bounds[(word * 2) + 1] < text.Length && text[bounds[(word * 2) + 1]] is ('.' or ')');
+
         private static bool EndsSentence(ReadOnlySpan<char> gap)
         {
+            if (gap.IndexOfAny(UnspacedSentenceEnds) >= 0) return true;
             var end = gap.IndexOfAny('.', '!', '?');
-            if (end < 0 || gap[end..].Contains(',')) return false;
+            // In "Example Inc., Jane Doe" the period belongs to the name.
+            if (end < 0 || gap[(end + 1)..].StartsWith(",")) return false;
             foreach (var character in gap[end..])
             {
                 if (char.IsWhiteSpace(character)) return true;
@@ -232,19 +290,26 @@ internal static class SpdxLicenseTextRemainder
             return false;
         }
 
-        private static bool IsAbbreviation(ReadOnlySpan<char> word)
+        private static bool IsOneOf(ReadOnlySpan<char> word, string[] words)
         {
-            foreach (var abbreviation in Abbreviations)
+            foreach (var candidate in words)
             {
-                if (word.Equals(abbreviation, StringComparison.OrdinalIgnoreCase)) return true;
+                if (word.Equals(candidate, StringComparison.OrdinalIgnoreCase)) return true;
             }
 
             return false;
         }
 
         private readonly bool IsMark(int word)
-            => Is(word, "copyright") || Is(word, "copr") || Before(word).Contains('©')
+            => Is(word, "copyright") || Is(word, "copr") || HoldsSign(Before(word))
             || (Is(word, "c") && Before(word).EndsWith("(") && text[bounds[(word * 2) + 1]..].StartsWith(")"));
+
+        /// <summary>Tests whether a copyright sign stands directly before a word, and not at the end of the line or the sentence before it.</summary>
+        private static bool HoldsSign(ReadOnlySpan<char> gap)
+        {
+            var sign = gap.LastIndexOf('©');
+            return sign >= 0 && gap[sign..].IndexOfAny(LineEnds) < 0 && !EndsSentence(gap[sign..]);
+        }
 
         private readonly bool IsReserved(int word, int end)
             => word + 2 < end && Is(word, "all") && Is(word + 1, "rights") && Is(word + 2, "reserved");

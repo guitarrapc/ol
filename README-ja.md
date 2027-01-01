@@ -640,6 +640,7 @@ stdoutの判定結果は変わらず、同じ違反集合をSARIF 2.1.0として
 - [デザイン原則](.github/docs/DESIGN.md)
 - [アーキテクチャ](.github/docs/Architecture.md)
 - [CLIとレポートの仕様](.github/docs/specs/cli.md)
+- [ライセンス解決の保証](.github/docs/specs/resolution.md)
 - [SPDXの仕様](.github/docs/specs/spdx.md)
 - [パッケージマネジャー証拠の仕様](.github/docs/specs/packagemanager.md)
 - [ソースリポジトリ証拠の仕様](.github/docs/specs/source.md)

@@ -141,9 +141,9 @@ public sealed class FailedLicenseTextTests
 
         for (var a = 0; a < claims.Length; a++)
         {
-            for (var b = a; b < claims.Length; b++)
+            for (var b = 0; b < claims.Length; b++)
             {
-                for (var c = b; c < claims.Length; c++)
+                for (var c = 0; c < claims.Length; c++)
                 {
                     LicenseCandidate[] others = [.. new[] { a, b, c }.Distinct().SelectMany(i => claims[i])];
                     // The same claims without the last one, which the failed text stands beside before it is added.

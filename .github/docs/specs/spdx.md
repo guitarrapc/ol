@@ -346,7 +346,7 @@ An identified document can hold words that are not part of the license, because 
 A word is license text when it belongs to 5 consecutive words of the template. The other words are judged line by line, wherever they stand, and these forms are explained:
 
 - **A title.** Every word is part of the identifier or the SPDX name, or is a common word such as `the`, `license`, `version` or `released under the terms of`. `This software is not released under the MIT License` is not a title, because `not` is none of these.
-- **A copyright notice.** It names a holder or a year. It begins with `Copyright`, `(c)`, `©` or `All rights reserved`, which only title words or `Portions` may precede, and no second sentence follows in the line.
+- **A copyright notice.** It names a holder or a year. It begins with `Copyright`, `(c)`, `©` or `All rights reserved`, which only title words or `Portions` may precede, and no second sentence follows in the line. A sentence ends with `.`, `!` or `?` and whitespace, or with a mark such as `。` that needs no whitespace.
 - **An address.** A web or mail address adds no words to a title and ends no notice.
 - **A name inside the license text.** At most 12 words without a second sentence, which share a line with the license text before or after them, as in `Neither the name of <name> nor the names of its contributors`. In the sample below, the longer passages in such places were sentences.
 
@@ -357,6 +357,7 @@ In 2,863 license files from five ecosystems, 96 of the 2,360 measured files hold
 A count of zero does not show that a document adds no condition:
 
 - A condition written inside a copyright line without ending a sentence, such as `Copyright (c) 2024 Example, non-commercial use only`, is read as part of the notice. One file in the sample has such a remark: `covers everything not specially attributed to others below`.
+- The end of a sentence is not seen when no whitespace follows the period, when the period belongs to an abbreviation such as `Inc.` and a lowercase word follows, or in a script whose marks are not listed above.
 - A condition of at most 12 words in the place of a name is read as the name.
 - The page an address leads to is not read.
 

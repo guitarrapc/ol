@@ -18,6 +18,12 @@ internal static class SpdxLicenseTextRemainder
 
     private const int MaximumExcerptLength = 80;
 
+    /// <summary>The characters that end a sentence without a space after them, as in Japanese and Chinese.</summary>
+    private const string UnspacedSentenceEnds = "。｡．！？";
+
+    /// <summary>The characters that end a line. A carriage return and the line feed after it end one line.</summary>
+    private const string LineEnds = "\n\r\u0085\u2028\u2029";
+
     /// <summary>The words that can stand around the name of a license without adding anything to it.</summary>
     private static readonly string[] TitleWords =
     [
@@ -76,13 +82,13 @@ internal static class SpdxLicenseTextRemainder
 
                 var length = isOwn[start..].IndexOf(true);
                 var end = length < 0 ? count : start + length;
-                var words = MeasureGap(document, start, end, out var first);
+                var words = MeasureGap(ref document, start, end, out var first);
                 if (words != 0 && firstWord < 0) firstWord = first;
                 total += words;
                 start = end;
             }
 
-            return total == 0 ? UnexplainedLicenseText.None : new UnexplainedLicenseText(total, text[..document.Start(firstWord)].Count('\n') + 1, document.Excerpt(firstWord));
+            return total == 0 ? UnexplainedLicenseText.None : new UnexplainedLicenseText(total, document.Line(firstWord), document.Excerpt(firstWord));
         }
         finally
         {
@@ -91,7 +97,7 @@ internal static class SpdxLicenseTextRemainder
     }
 
     /// <summary>Counts the unexplained words in a gap between two parts of the license text, or before or after all of it.</summary>
-    private static int MeasureGap(in Document document, int start, int end, out int first)
+    private static int MeasureGap(ref Document document, int start, int end, out int first)
     {
         first = -1;
         var unexplained = 0;
@@ -114,34 +120,51 @@ internal static class SpdxLicenseTextRemainder
         return isName && unexplained <= MaximumNameWords ? 0 : unexplained;
     }
 
-    private readonly ref struct Document(ReadOnlySpan<char> text, ReadOnlySpan<int> bounds, HashSet<string> title)
+    private ref struct Document(ReadOnlySpan<char> text, ReadOnlySpan<int> bounds, HashSet<string> title)
     {
         private readonly ReadOnlySpan<char> text = text;
         private readonly ReadOnlySpan<int> bounds = bounds;
         private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> title = title.GetAlternateLookup<ReadOnlySpan<char>>();
 
-        public int Count => bounds.Length / 2;
+        // The address that was read last. License text inside an address splits its words into many gaps, and reading
+        // it again for each of them would take a time that grows with the square of its length.
+        private int tokenStart;
+        private int tokenEnd;
+        private bool isAddress;
 
-        public int Start(int word) => bounds[word * 2];
+        public readonly int Count => bounds.Length / 2;
 
-        private ReadOnlySpan<char> Word(int word) => text[bounds[word * 2]..bounds[(word * 2) + 1]];
+        public readonly int Start(int word) => bounds[word * 2];
 
-        private bool Is(int word, string value) => Word(word).Equals(value, StringComparison.OrdinalIgnoreCase);
+        private readonly ReadOnlySpan<char> Word(int word) => text[bounds[word * 2]..bounds[(word * 2) + 1]];
+
+        private readonly bool Is(int word, string value) => Word(word).Equals(value, StringComparison.OrdinalIgnoreCase);
 
         /// <summary>Gets the characters between a word and the one before it.</summary>
-        private ReadOnlySpan<char> Before(int word) => text[(word == 0 ? 0 : bounds[(word * 2) - 1])..bounds[word * 2]];
+        private readonly ReadOnlySpan<char> Before(int word) => text[(word == 0 ? 0 : bounds[(word * 2) - 1])..bounds[word * 2]];
 
-        public bool BreaksLine(int word) => Before(word).Contains('\n');
+        public readonly bool BreaksLine(int word) => Before(word).IndexOfAny(LineEnds) >= 0;
+
+        /// <summary>Gets the line of a word, counted from one.</summary>
+        public readonly int Line(int word)
+        {
+            var line = 1;
+            var rest = text[..Start(word)];
+            while (rest.IndexOfAny(LineEnds) is >= 0 and var index)
+            {
+                line++;
+                rest = rest[(index + (rest[index..].StartsWith("\r\n") ? 2 : 1))..];
+            }
+
+            return line;
+        }
 
         /// <summary>Tests whether the words only name the license.</summary>
         public bool IsTitle(int start, int end)
         {
-            // An address is skipped as a whole, so that one of a million characters is not read again for each of its words.
-            var addressEnd = 0;
             for (var word = start; word < end; word++)
             {
-                if (Start(word) < addressEnd || title.Contains(Word(word))) continue;
-                if (!IsAddress(word, out addressEnd)) return false;
+                if (!title.Contains(Word(word)) && !IsAddress(word)) return false;
             }
 
             return true;
@@ -164,10 +187,11 @@ internal static class SpdxLicenseTextRemainder
         }
 
         /// <summary>Tells a notice from a sentence about copyright and from the third item of a list, which begin with the same words.</summary>
-        private bool NamesAHolder(int mark, int end)
+        private readonly bool NamesAHolder(int mark, int end)
         {
-            var isWord = !Is(mark, "c");
-            if (isWord && mark + 1 < end && (Is(mark + 1, "by") || Is(mark + 1, "the") || IsMark(mark + 1) || !char.IsLower(Word(mark + 1)[0]))) return true;
+            // The sign is not a word, so the name after it is the marked word itself.
+            var name = Is(mark, "copyright") || Is(mark, "copr") || Is(mark, "c") ? mark + 1 : mark;
+            if (!Is(mark, "c") && name < end && (Is(name, "by") || Is(name, "the") || IsMark(name) && name != mark || !char.IsLower(Word(name)[0]))) return true;
             for (var word = mark; word < end; word++)
             {
                 if (char.IsAsciiDigit(Word(word)[0])) return true;
@@ -181,11 +205,14 @@ internal static class SpdxLicenseTextRemainder
         {
             for (var word = start + 1; word < end; word++)
             {
-                if (!EndsSentence(Before(word)) || IsMark(word) || IsAddress(word, out _) || IsReserved(word, end)) continue;
+                var gap = Before(word);
+                var endsWithoutSpace = gap.IndexOfAny(UnspacedSentenceEnds) >= 0;
+                if ((!endsWithoutSpace && !EndsSentence(gap)) || IsMark(word) || IsAddress(word) || IsReserved(word, end)) continue;
+                if (endsWithoutSpace) return true;
                 var previous = Word(word - 1);
                 if (previous.Length == 1 && char.IsLetter(previous[0])) continue;
                 // A name goes on after an abbreviation, as in "Inc. or its affiliates".
-                if (IsAbbreviation(previous) && (!char.IsUpper(Word(word)[0]) || Word(word).Length == 1 || Before(word).Contains('&'))) continue;
+                if (IsAbbreviation(previous) && (char.IsLower(Word(word)[0]) || char.IsDigit(Word(word)[0]) || Word(word).Length == 1 || gap.Contains('&'))) continue;
                 if (IsAbbreviation(Word(word))) continue;
                 return true;
             }
@@ -196,7 +223,13 @@ internal static class SpdxLicenseTextRemainder
         private static bool EndsSentence(ReadOnlySpan<char> gap)
         {
             var end = gap.IndexOfAny('.', '!', '?');
-            return end >= 0 && !gap[end..].Contains(',') && gap[end..].IndexOfAny(' ', '\t', '\n') >= 0;
+            if (end < 0 || gap[end..].Contains(',')) return false;
+            foreach (var character in gap[end..])
+            {
+                if (char.IsWhiteSpace(character)) return true;
+            }
+
+            return false;
         }
 
         private static bool IsAbbreviation(ReadOnlySpan<char> word)
@@ -209,35 +242,39 @@ internal static class SpdxLicenseTextRemainder
             return false;
         }
 
-        private bool IsMark(int word)
+        private readonly bool IsMark(int word)
             => Is(word, "copyright") || Is(word, "copr") || Before(word).Contains('©')
             || (Is(word, "c") && Before(word).EndsWith("(") && text[bounds[(word * 2) + 1]..].StartsWith(")"));
 
-        private bool IsReserved(int word, int end)
+        private readonly bool IsReserved(int word, int end)
             => word + 2 < end && Is(word, "all") && Is(word + 1, "rights") && Is(word + 2, "reserved");
 
         /// <summary>Tests whether the word belongs to a web or mail address.</summary>
-        private bool IsAddress(int word, out int end)
+        private bool IsAddress(int word)
         {
             var start = Start(word);
+            if (start >= tokenStart && start < tokenEnd) return isAddress;
             while (start != 0 && !IsAddressEnd(text[start - 1])) start--;
-            end = bounds[(word * 2) + 1];
+            var end = bounds[(word * 2) + 1];
             while (end != text.Length && !IsAddressEnd(text[end])) end++;
             var token = text[start..end];
-            if (token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || token.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return true;
             var at = token.IndexOf('@');
-            return at > 0 && token[at..].Contains('.');
+            tokenStart = start;
+            tokenEnd = end;
+            isAddress = token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || token.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || (at > 0 && token[at..].Contains('.'));
+            return isAddress;
         }
 
-        private static bool IsAddressEnd(char value) => char.IsWhiteSpace(value) || value is '<' or '>' or '(' or ')' or '[' or ']' or '"';
+        private static bool IsAddressEnd(char value) => char.IsWhiteSpace(value) || value is '<' or '>' or '(' or ')' or '[' or ']' or '"' || UnspacedSentenceEnds.Contains(value);
 
         /// <summary>Copies a word and the rest of its line without characters that could change how a terminal or a table shows it.</summary>
-        public string Excerpt(int word)
+        public readonly string Excerpt(int word)
         {
             var start = Start(word);
             while (start != 0 && !char.IsWhiteSpace(text[start - 1])) start--;
             var line = text[start..];
-            var length = line.IndexOf('\n');
+            var length = line.IndexOfAny(LineEnds);
             if (length >= 0) line = line[..length];
             var excerpt = new StringBuilder(MaximumExcerptLength + 3);
             foreach (var rune in line.EnumerateRunes())

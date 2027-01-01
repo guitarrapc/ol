@@ -43,6 +43,15 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("This software is not released under the MIT License", 9, 1, "This software is not released under the MIT License")]
     [Arguments("Example Library\n\nMIT License", 2, 1, "Example Library")]
     [Arguments($"Except for the logo, {Notice}", 9, 1, $"Except for the logo, {Notice}")]
+    // A line ends the same way in every document, and a sentence can end without a space or before another kind of space.
+    [Arguments($"MIT License\r\r{Notice}\r\r{Restriction}", 4, 5, Restriction)]
+    [Arguments($"MIT License\r\n\r{Notice}\u2028{Restriction}", 4, 4, Restriction)]
+    [Arguments($"{Notice}.\u00a0{Restriction}", 9, 1, $"{Notice}. {Restriction}")]
+    [Arguments($"{Notice}.\u3000{Restriction}", 9, 1, $"{Notice}. {Restriction}")]
+    [Arguments($"{Notice}。商用利用は禁止です。", 6, 1, $"{Notice}。商用利用は禁止です。")]
+    [Arguments("Copyright 2024 https://example.com。商用利用は禁止です。", 6, 1, "Copyright 2024 https://example.com。商用利用は禁止です。")]
+    [Arguments("Copyright 2024 李。商用利用は禁止です！", 4, 1, "Copyright 2024 李。商用利用は禁止です！")]
+    [Arguments("Copyright 2024 Example Inc. 商用利用は禁止です", 5, 1, "Copyright 2024 Example Inc. 商用利用は禁止です")]
     // Neither a sentence about copyright nor the third item of a list is a notice.
     [Arguments("Copyright notices must be shown in every advertisement", 8, 1, "Copyright notices must be shown in every advertisement")]
     [Arguments("(c) Commercial use is prohibited", 5, 1, "(c) Commercial use is prohibited")]
@@ -61,7 +70,7 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments($"{Notice} <jane@example.com> (https://example.com/?a=b)")]
     [Arguments("Copyright (c) 2015-2024 Example, Inc. and its affiliates. All rights reserved.")]
     [Arguments("Copyright (c) 2015 J. R. Doe, Example Inc., Example GmbH & Co. KG")]
-    [Arguments("Copyright The Example Authors\nCopyright by Jane Doe\nCopyright 2020 jane doe\n(c) 2024 Jane Doe\n© Jane Doe")]
+    [Arguments("Copyright The Example Authors\nCopyright by Jane Doe\nCopyright 2020 jane doe\n(c) 2024 Jane Doe\n© Jane Doe\n© Microsoft\n©Microsoft\nCopyright © Microsoft")]
     [Arguments($"{Notice}\nCopyright © 2020 John Doe\nPortions Copyright 2019 Example Ltd.\nAll rights reserved.")]
     public async Task TryIdentify_TitleNoticeAndAddress_AreExplained(string head)
     {
@@ -104,6 +113,18 @@ public sealed class UnexplainedLicenseTextTests
         var address = "https://example.com/" + string.Concat(Enumerable.Repeat("a-", 500_000));
 
         await Assert.That(Identify($"http://www.apache.org/licenses/LICENSE-2.0\n{address}\n{Restriction}")).IsEqualTo(new UnexplainedLicenseText(4, 3, Restriction));
+    }
+
+    /// <summary>License text inside an address splits its words into many parts, and each of them belongs to the same address.</summary>
+    [Test]
+    public async Task TryIdentify_LicenseTextRepeatedInsideAnAddress_ReadsTheAddressOnce()
+    {
+        var address = "https://example.com/" + string.Concat(Enumerable.Repeat("terms-and-conditions-for-use-xyz-", 30_000));
+        var watch = Stopwatch.StartNew();
+
+        await Assert.That(Identify($"http://www.apache.org/licenses/LICENSE-2.0\n{address}\n{Restriction}")).IsEqualTo(new UnexplainedLicenseText(4, 3, Restriction));
+        // Reading the address again for each part takes more than 30 seconds.
+        await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
     }
 
     [Test]
@@ -198,27 +219,81 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("""{"wordCount":-1,"line":3}""", null)]
     [Arguments("""{"wordCount":"4","later":[1]}""", null)]
     [Arguments("""{"line":3}""", null)]
+    [Arguments("""{"wordCount":4,"text":{},"line":3}""", 4)]
+    [Arguments("""{"wordCount":4,"line":3,"text":[]}""", 4)]
     [Arguments("null", null)]
     [Arguments("[4]", null)]
     public async Task ReadReport_UnexplainedText_KeepsAnUnreadableValueApartFromNone(string value, int? words)
     {
-        var component = Collect("MIT", $"{Notice}\n\n{Restriction}\n\n{Grant}");
-        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.NpmPackageLock, "test", string.Empty, default), [], [component], [], []);
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            ReportRenderer.WriteJson(writer, inventory, new[] { component }, Spdx, default, default, default, default, default);
-        }
-
-        var report = JsonNode.Parse(buffer.WrittenSpan)!;
-        var evidence = report["components"]![0]!["licenseCandidates"]!.AsArray().Select(candidate => candidate!["evidence"]!).Single(evidence => evidence["path"] is not null);
-        evidence["unexplained"] = JsonNode.Parse(value);
+        var report = CreateReport(Collect("MIT", $"{Notice}\n\n{Restriction}\n\n{Grant}"), Collect("ISC", string.Empty));
+        DocumentEvidence(report)["unexplained"] = JsonNode.Parse(value);
 
         await Assert.That(ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out var read, out var error)).IsTrue().Because(error);
         var document = Document(read.Components[0]);
         await Assert.That(document.Path).IsEqualTo("LICENSE");
         await Assert.That(document.Unexplained?.WordCount).IsEqualTo(words);
+        await Assert.That(read.Components.Length).IsEqualTo(2);
     }
+
+    /// <summary>A value of an unexpected kind must not end the list of components early, because the ones after it would pass unseen.</summary>
+    [Test]
+    [Arguments("{}")]
+    [Arguments("[]")]
+    [Arguments("""{"a":{"b":[1]}}""")]
+    [Arguments("""["a",{"b":1}]""")]
+    [Arguments("null")]
+    [Arguments("1")]
+    [Arguments("true")]
+    public async Task ReadReport_ValueOfAnotherKind_NeverHidesTheComponentsAfterIt(string value)
+    {
+        var source = CreateReport(Collect("MIT", $"{Notice}\n\n{Restriction}\n\n{Grant}"), Collect("ISC", string.Empty)).ToJsonString();
+        LicenseAllowPolicy.TryCreate(["MIT"], Spdx.Index, out var policy, out _);
+        var count = Values(JsonNode.Parse(source)!).Count;
+        await Assert.That(count).IsGreaterThan(20);
+        var failures = new List<string>();
+        for (var i = 0; i < count; i++)
+        {
+            var report = JsonNode.Parse(source)!;
+            var changed = Values(report)[i];
+            var path = changed.GetPath();
+            // The component that has to fail, and the list that holds it, state the violation themselves.
+            if (path == "$.components" || path.StartsWith("$.components[1]", StringComparison.Ordinal)) continue;
+            changed.ReplaceWith(JsonNode.Parse(value));
+            // Refusing the report is safe as well.
+            if (!ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out var read, out _)) continue;
+            if (read.Components.Length != 2 || !policy.Evaluate(read.Components).Any(violation => violation.ComponentIndex == 1)) failures.Add(path);
+        }
+
+        await Assert.That(failures).IsEmpty();
+
+        static List<JsonNode> Values(JsonNode node)
+        {
+            var values = new List<JsonNode>();
+            foreach (var child in node is JsonObject value ? value.Select(pair => pair.Value) : node is JsonArray array ? array : [])
+            {
+                if (child is null) continue;
+                values.Add(child);
+                values.AddRange(Values(child));
+            }
+
+            return values;
+        }
+    }
+
+    private static JsonNode CreateReport(params ScanComponent[] components)
+    {
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.NpmPackageLock, "test", string.Empty, default), [], components, [], []);
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            ReportRenderer.WriteJson(writer, inventory, components, Spdx, default, default, default, default, default);
+        }
+
+        return JsonNode.Parse(buffer.WrittenSpan)!;
+    }
+
+    private static JsonNode DocumentEvidence(JsonNode report)
+        => report["components"]![0]!["licenseCandidates"]!.AsArray().Select(candidate => candidate!["evidence"]!).Single(evidence => evidence["path"] is not null);
 
     private static UnexplainedLicenseText? Identify(string document)
     {

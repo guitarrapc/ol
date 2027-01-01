@@ -344,6 +344,8 @@ Violations are printed as an ASCII table using the [shared framing](#contract-te
 
 This exists because `check` is the projection a policy gate reads, and a status alone names no action: a hundred rows reading `license is unresolved` are usually a handful of populations, and which population a component belongs to decides what is done about all of them at once. `check` re-derives nothing — the mechanism follows from the evidence the persisted report already carries, and evaluating a report never collects again.
 
+A component value of an unexpected kind, such as an object where a string belongs, never hides the components after it. `check` reads such a string as empty, and refuses a report in which it cannot tell where the component ends. Before this rule, one such value ended the component list, and the remaining components passed without being evaluated.
+
 <a id="contract-check-unidentified-documents"></a>
 
 When a component in policy scope carries a [license document Ol could not identify](#contract-unidentified-documents), `check` states how many do before its result: `With an unidentified license document: 40 components.` The statement changes neither the violations nor the exit code, and is omitted at zero. Text output lists the components after the result only with `--verbose`, because a gate runs on every change and the list was 8 to 23 components long in [the measured trees](#contract-unidentified-documents). Markdown output adds the count to its summary table and lists the components in a closed disclosure after `## Resolved license usage`. SARIF does not carry it, because it is not a violation.

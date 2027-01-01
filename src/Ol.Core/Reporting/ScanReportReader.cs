@@ -804,13 +804,28 @@ public static class ScanReportReader
             return false;
         }
 
+        var depth = reader.CurrentDepth;
         var result = new List<ScanComponent>();
         var usageResult = new List<DependencyUsage>();
         while (reader.Read() && reader.TokenType == JsonTokenType.StartObject)
         {
             if (!TryReadComponent(ref reader, out var component, out var usage, out error)) return false;
+            // A value of an unexpected kind can leave the reader inside it. Going on would end the list early, and
+            // policy would pass a report whose remaining components it never saw.
+            if (reader.TokenType != JsonTokenType.EndObject || reader.CurrentDepth != depth + 1)
+            {
+                error = $"The report component at index {result.Count} holds a value of an unexpected kind.";
+                return false;
+            }
+
             result.Add(component);
             usageResult.Add(usage);
+        }
+
+        if (reader.TokenType != JsonTokenType.EndArray)
+        {
+            error = $"The report component at index {result.Count} must be an object.";
+            return false;
         }
 
         components = result.ToArray();
@@ -1084,8 +1099,13 @@ public static class ScanReportReader
         return result.ToArray();
     }
 
+    /// <summary>Reads a string, or passes over a value of another kind as a whole and returns an empty one.</summary>
     private static string ReadString(ref Utf8JsonReader reader)
-        => reader.Read() && reader.TokenType == JsonTokenType.String ? reader.GetString() ?? string.Empty : string.Empty;
+    {
+        if (reader.Read() && reader.TokenType == JsonTokenType.String) return reader.GetString() ?? string.Empty;
+        reader.Skip();
+        return string.Empty;
+    }
 
     private static DependencyType ParseDependencyType(string value) => value switch
     {

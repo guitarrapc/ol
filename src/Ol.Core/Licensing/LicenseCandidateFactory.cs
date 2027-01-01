@@ -105,10 +105,18 @@ public static class LicenseCandidateFactory
     /// <param name="matchKind">The evidence that produced <paramref name="licenseIds"/>.</param>
     /// <param name="spdxLicenseIndex">The active SPDX data index.</param>
     /// <param name="evidence">Typed provenance that substantiates the candidate.</param>
-    /// <returns>The candidate, which is ambiguous when several identifiers share the text.</returns>
+    /// <returns>
+    /// The candidate, which is ambiguous when several identifiers share the text. A text that failed to match states
+    /// no license, so its candidate is unknown and keeps the identifier only as the raw value.
+    /// </returns>
     public static LicenseCandidate CreateFromDocument(string licenseIds, SpdxLicenseTextMatchKind matchKind, SpdxLicenseIndex spdxLicenseIndex, LicenseEvidence evidence)
     {
         var value = Utf8Slice.FromString(licenseIds);
+        if (matchKind == SpdxLicenseTextMatchKind.FailedText)
+        {
+            return new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, value, default, LicenseStatus.Unknown, false, LicenseCandidateWarnings.SourceLicenseNotRecognized, evidence);
+        }
+
         return matchKind == SpdxLicenseTextMatchKind.SharedTemplate
             ? new LicenseCandidate(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.SharedText, value, value, LicenseStatus.Ambiguous, false, LicenseCandidateWarnings.None, evidence)
             : Create(LicenseCandidateSource.PackageArtifact, LicenseCandidateKind.License, value, spdxLicenseIndex, evidence);

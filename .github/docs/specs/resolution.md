@@ -113,9 +113,11 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 |---|---|---|---|
 | Apache-2.0 text | none | `matched` `Apache-2.0` | as expected |
 | Apache-2.0 text with `"{}"` for `"[]"` in its appendix | none | `matched` `Apache-2.0`, by [a rule limited to that appendix](spdx.md#contract-spdx-license-text-tolerated) | as expected |
-| Apache-2.0 text, then an unknown sentence | none | Apache-2.0 detected, not `matched` | **`matched` `Apache-2.0`** |
-| Apache-2.0 text with paid, non-commercial grants | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
-| The same changed text | `Apache-2.0` | `matched` `Apache-2.0`, reported | `matched` `Apache-2.0`, **not reported** |
+| Apache-2.0 text, then an unknown sentence | none | Apache-2.0 detected, not `matched` | `unknown`, the license only as the raw value of the evidence |
+| Apache-2.0 text with paid, non-commercial grants | none | Reference detected, not `matched` | `unknown`, as above |
+| The same changed text | `Apache-2.0` | `matched` `Apache-2.0`, reported | `matched` `Apache-2.0`, reported as an unidentified document |
+| The same changed text | `MIT` | `conflict` | as expected |
+| The same changed text, and a second file with the GPL-3.0 text | none | `conflict` | as expected |
 | "NOT licensed under the Apache License", with its URL | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
 | Only the Apache-2.0 URL | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
 | Only the Apache-2.0 URL | `MIT` | [Open](#open-questions) | `conflict` |
@@ -131,11 +133,11 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 ## Conformance
 
-Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one, without changing the result. Exit code `0` does not yet mean that Ol explained the license documents.
+Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. Neither changes the result. A document that [reproduces most of a license text and names it by URL](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. One without such a URL is only unidentified. Exit code `0` does not yet mean that Ol explained the license documents.
 
 | Gap | Current behavior |
 |---|---|
-| A URL resolves a document whose text failed to match | Rejected only [within limits](spdx.md#contract-spdx-license-text-declared-url) |
+| A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves with any other words in it, except a [passage of another license](spdx.md#contract-spdx-license-text-single-answer) |
 | Text accepted by a template variable counts as explained | Terms before the MIT text are invisible |
 | Unexplained parts, and licenses in a document that has them, are not recorded | The whole document is either identified or unidentified |
 | Known additional terms are not recognized | They are ordinary text |
@@ -143,7 +145,7 @@ Today a `matched` component has one resolved expression, and an unidentified doc
 
 Two things to know before closing them:
 
-- **Closing the URL gap costs answers.** In a sample of 2,863 license files from five ecosystems, 42 package versions without a declaration hold a file with at least half of a license text that only a URL resolves. Before the `"{}"` appendix was accepted there were 142.
+- **Closing the URL gap costs answers.** The remaining part is notices and bare references. In a sample of 2,863 license files from five ecosystems, 44 files are resolved this way, and 11 package versions without a declaration depend on them. The decision on [short notices](#open-questions) comes first. Changed texts came before, and [cost](spdx.md#contract-spdx-license-text-declared-url) 42 such package versions their answer.
 - **Record unexplained parts before adding a policy on them.** Otherwise the policy passes a restriction that Ol did not see. An option for unidentified documents alone could come earlier if its name and contract say so.
 
 ## Open Questions
@@ -153,5 +155,5 @@ Each needs a decision before the change that depends on it.
 - **Short notices.** May the exact wording of a notice, such as the one Apache-2.0 recommends, establish the license? A URL alone does not.
 - **A reference beside a different declaration.** `MIT` is declared and the document holds only the Apache-2.0 URL. The reference does not show that Apache-2.0 applies, so it could be a contradiction or an unconfirmed item.
 - **A second complete text beside a declaration.** `MIT` is declared and one file holds the MIT text and another license's text. Calling it a contradiction stops packages that only ship third-party notices. Calling it unconfirmed can hide a real one.
-- **An unidentified document beside an explained one, without a declaration.** Today the explained one resolves the component and the other is reported.
+- **An unidentified document beside an explained one, without a declaration.** Today the explained one resolves the component and the other is reported, unless the other is a [failed text](spdx.md#contract-spdx-license-text-declared-url) of a license that the explained one does not name. That is a `conflict`.
 - **Detections by other tools.** GitHub and SBOM producers name a license without showing whether the document was fully explained. May one of them establish `matched` without a declaration or a fully explained document, as today?

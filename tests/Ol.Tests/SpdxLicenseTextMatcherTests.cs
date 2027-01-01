@@ -2,6 +2,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
+using Ol.Core.Generated;
 using Ol.Core.Spdx;
 
 namespace Ol.Tests;
@@ -1957,10 +1958,14 @@ public sealed class SpdxLicenseTextMatcherTests
     public async Task Match_TemplateTextAndDeclaredUrlNamingTheSameLicense_ResolvesLicense()
     {
         var matcher = CreateUrlAwareMatcher();
-        var corroborated = $"{CoreFxMit}\n\nSee https://opensource.org/license/mit/ for the full text.";
+        const string url = "See https://opensource.org/license/mit/ for the full text.";
+        var corroborated = $"{url}\n\n{CoreFxMit}";
 
-        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(corroborated), out var licenseId)).IsTrue();
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(corroborated), out var licenseId, out var kind)).IsTrue();
         await Assert.That(licenseId).IsEqualTo("MIT");
+        await Assert.That(kind).IsEqualTo(SpdxLicenseTextMatchKind.Template);
+        // The template accepts nothing after its text, and the URL does not make up for that.
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes($"{CoreFxMit}\n\n{url}"), out _)).IsFalse();
     }
 
     [Test]
@@ -2140,40 +2145,74 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
-    // The longest copyright notice measured beside a complete Apache-2.0 text has 13 words.
-    [Arguments("Copyright 2025 Cosmos Labs\nCopyright Cosmos-SDK Authors\nCopyright 2016 All in Bits, Inc.", true)]
-    [Arguments("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen", true)]
-    [Arguments("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen", false)]
-    public async Task Match_TextNamingItsOwnUrlWithOtherWords_ResolvesUpToFifteenOfThem(string other, bool expected)
+    [Arguments("", "Copyright 2016 Example, Inc.\n\n")]
+    [Arguments("", "\n\nCommercial use is prohibited.")]
+    [Arguments("no-charge, royalty-free", "non-commercial, royalty-bearing")]
+    [Arguments("You may reproduce and distribute", "You may not reproduce and distribute")]
+    // Changes of this kind stand in published files. They restrict nothing, and the text still is not the one the template states.
+    [Arguments("accepting any such warranty or additional liability", "accepting any such warranty or additional support")]
+    [Arguments("To apply the Apache License to your work, attach the following boilerplate notice, with the fields enclosed by brackets \"[]\" replaced with your own identifying information.", "")]
+    public async Task Match_TextThatFailsItsTemplate_IsNotResolvedByTheUrlInside(string original, string changed)
     {
-        var matcher = SpdxData.Load(null).Matcher;
-        var text = ReadApacheText() + "\n\n" + other;
+        var apache = ReadApacheText();
+        var text = original.Length != 0 ? apache.Replace(original, changed, StringComparison.Ordinal)
+            : changed.StartsWith('\n') ? apache + changed
+            : changed + apache;
+        await Assert.That(text).IsNotEqualTo(apache);
 
-        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId, out var kind)).IsEqualTo(expected);
-        await Assert.That(licenseId).IsEqualTo(expected ? "Apache-2.0" : string.Empty);
-        await Assert.That(kind).IsEqualTo(expected ? SpdxLicenseTextMatchKind.DeclaredUrl : SpdxLicenseTextMatchKind.None);
+        foreach (var strict in (bool[])[false, true])
+        {
+            var matcher = SpdxData.Load(null, strict: strict).Matcher;
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(apache), out var licenseId, out var kind)).IsTrue();
+            await Assert.That(licenseId).IsEqualTo("Apache-2.0");
+            await Assert.That(kind).IsEqualTo(SpdxLicenseTextMatchKind.Template);
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _, out kind)).IsFalse();
+            await Assert.That(kind).IsEqualTo(SpdxLicenseTextMatchKind.None);
+        }
     }
 
     [Test]
-    public async Task Match_HalfOfATextNamingItsUrlWithOtherWords_ResolvesNothingWhereverTheTextStarts()
+    public async Task Match_EveryBundledTextWithAWordDropped_IsNotResolvedByItsUrl()
     {
-        // These two paragraphs hold 103 of the 196 runs of 5 words in the Unlicense template.
-        const string text = """
-            Anyone is free to copy, modify, publish, use, compile, sell, or distribute this software, either in source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means.
+        var spdx = SpdxData.Load(null);
+        var urls = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < SpdxGeneratedLicenseData.SeeAlsoUrls.Length; i++)
+        {
+            if (spdx.Index.TryResolveLicenseUrl(SpdxGeneratedLicenseData.SeeAlsoUrls[i], out var licenseId)) urls.TryAdd(licenseId, SpdxGeneratedLicenseData.SeeAlsoUrls[i]);
+        }
 
-            In jurisdictions that recognize copyright laws, the author or authors of this software dedicate any and all copyright interest in the software to the public domain. We make this dedication for the benefit of the public at large and to the detriment of our heirs and successors. We intend this dedication to be an overt act of relinquishment in perpetuity of all present and future rights to this software under copyright law.
+        var resolved = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var examined = 0;
+        Parallel.ForEach(ReadBundledTemplates(), template =>
+        {
+            if (!urls.TryGetValue(template.LicenseId, out var url)) return;
+            var words = RenderTemplate(template.Template, keepOptional: true, static () => false).Split(' ');
+            var middle = words.Length / 2;
+            var text = string.Join(' ', words[..middle]) + " " + string.Join(' ', words[(middle + 1)..]) + "\n\n" + url;
+            Interlocked.Increment(ref examined);
+            if (spdx.Matcher.TryMatch(Encoding.UTF8.GetBytes(text), out var licenseId, out var kind) && kind == SpdxLicenseTextMatchKind.DeclaredUrl) resolved.Add(template.LicenseId + " as " + licenseId);
+        });
 
-            https://unlicense.org/
-            """;
-        const string restriction = "Commercial use by a company that sells a product based on this software is strictly prohibited by the author.";
+        await Assert.That(string.Join('\n', resolved.Order(StringComparer.Ordinal))).IsEqualTo("");
+        await Assert.That(examined).IsGreaterThan(300);
+    }
+
+    [Test]
+    // The Unlicense template has 196 different runs of 5 words, and a text of N words in its order holds N - 4 of them.
+    [Arguments(101, true)]
+    [Arguments(102, false)]
+    public async Task Match_PartOfATextWithItsUrl_ResolvesOnlyBelowHalfOfTheText(int count, bool expected)
+    {
+        const string text = "In jurisdictions that recognize copyright laws, the author or authors of this software dedicate any and all copyright interest in the software to the public domain. We make this dedication for the benefit of the public at large and to the detriment of our heirs and successors. We intend this dedication to be an overt act of relinquishment in perpetuity of all present and future rights to this software under copyright law. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY";
+        var part = string.Join(' ', text.Split(' ')[..count]);
         var matcher = SpdxData.Load(null).Matcher;
 
         for (var words = 0; words < 12; words++)
         {
-            var document = string.Concat(Enumerable.Repeat("Terms ", words)) + text;
-            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var licenseId)).IsTrue();
-            await Assert.That(licenseId).IsEqualTo("Unlicense");
-            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document + "\n" + restriction), out _)).IsFalse();
+            // Words of no license before the text move where it starts, and a repeated text holds no more of it.
+            var document = string.Concat(Enumerable.Repeat("Terms ", words)) + part + "\n\n" + part + "\n\nhttps://unlicense.org/";
+            await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(document), out var licenseId)).IsEqualTo(expected);
+            await Assert.That(licenseId).IsEqualTo(expected ? "Unlicense" : string.Empty);
         }
     }
 

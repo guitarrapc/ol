@@ -687,9 +687,12 @@ internal static class SbomInputParser
         }
 
         if (!isListing) return false;
+        var isFirst = true;
         foreach (ref var entry in entries)
         {
-            if (entry.Status == LicenseStatus.Matched) entry = entry with { Status = LicenseStatus.Ambiguous, Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Read } };
+            if (entry.Status != LicenseStatus.Matched) continue;
+            entry = entry with { Status = LicenseStatus.Ambiguous, Evidence = entry.Evidence with { ListingEntry = SbomListingEntry.Read, StartsListing = isFirst } };
+            isFirst = false;
         }
 
         return true;

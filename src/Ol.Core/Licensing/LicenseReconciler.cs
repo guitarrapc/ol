@@ -95,8 +95,10 @@ public static class LicenseReconciler
                 contradiction = agreed;
             }
 
+            var failedText = matchedCount == 0 && hasAmbiguous ? FindUnnamedFailedText(component, out contradiction) : default;
             var (license, status) = matchedCount switch
             {
+                0 when !failedText.IsEmpty => (LicenseText.Conflict(contradiction, failedText), LicenseStatus.Conflict),
                 1 when !contradiction.IsEmpty => (LicenseText.Conflict(matched[0], contradiction), LicenseStatus.Conflict),
                 1 when isOpenListing => (DisplayClaims(matched[0], false, component.PrimaryCandidate, component.AdditionalCandidates), LicenseStatus.Ambiguous),
                 1 => (matched[0], LicenseStatus.Matched),
@@ -194,7 +196,7 @@ public static class LicenseReconciler
     /// <summary>
     /// Finds a license text in the package that <paramref name="expression"/> does not account for.
     /// </summary>
-    /// <returns>The identifiers that share the text, or an empty value when nothing contradicts the expression.</returns>
+    /// <returns>The identifiers of the text, or an empty value when nothing contradicts the expression.</returns>
     /// <remarks>
     /// Which of the identifiers applies is unknown, so the text alone resolves nothing. That it is none of the
     /// licenses the expression names is known, and staying silent about that let a package that declares ISC
@@ -210,9 +212,75 @@ public static class LicenseReconciler
             {
                 return candidate.Normalized;
             }
+
+            if (IsFailedText(candidate) && !SpdxExpressionRelation.NamesSharedText(expression.Span, candidate.Raw.Span))
+            {
+                return candidate.Raw;
+            }
         }
 
         return default;
+    }
+
+    /// <summary>Tests whether a candidate is a license text that failed to match.</summary>
+    /// <remarks>It states no license, and keeps the identifier its URL names only as the raw value.</remarks>
+    internal static bool IsFailedText(in LicenseCandidate candidate)
+        => candidate.Status == LicenseStatus.Unknown && candidate.Evidence.PackageArtifact is not null && !candidate.Raw.IsEmpty;
+
+    /// <summary>Finds a text that failed to match and that the claims of an ambiguous component do not name.</summary>
+    /// <param name="component">The component, in which no expression resolved.</param>
+    /// <param name="claim">What the text contradicts.</param>
+    /// <returns>The identifier of the failed text, or an empty value.</returns>
+    /// <remarks>
+    /// Every shared text and every listing has to name it. One entry of a listing is enough, but a listing does not speak
+    /// for another one: a detected listing that holds Apache-2.0 does not settle a declared one that does not. Without
+    /// this, a changed Apache-2.0 text beside the GPL passed where only the GPL is allowed.
+    /// </remarks>
+    private static Utf8Slice FindUnnamedFailedText(in ScanComponent component, out Utf8Slice claim)
+    {
+        for (var i = 0; i < component.CandidateCount; i++)
+        {
+            var failed = component.GetCandidate(i);
+            if (!IsFailedText(failed)) continue;
+            // The first entry of the listing being read, until an entry of it names the license.
+            claim = default;
+            for (var j = 0; j < component.CandidateCount; j++)
+            {
+                var other = component.GetCandidate(j);
+                var isEntry = other.Evidence.ListingEntry == SbomListingEntry.Read;
+                if (!isEntry && other.Kind is not (LicenseCandidateKind.SharedText or LicenseCandidateKind.LicenseSet)) continue;
+                if (isEntry && other.Evidence.StartsListing)
+                {
+                    if (!claim.IsEmpty) return failed.Raw;
+                    claim = other.Normalized;
+                }
+
+                if (NamesLicense(other, failed.Raw))
+                {
+                    if (isEntry) claim = default;
+                }
+                else if (!isEntry)
+                {
+                    claim = other.Normalized;
+                    return failed.Raw;
+                }
+            }
+
+            if (!claim.IsEmpty) return failed.Raw;
+        }
+
+        claim = default;
+        return default;
+    }
+
+    private static bool NamesLicense(in LicenseCandidate candidate, Utf8Slice license)
+    {
+        foreach (var range in candidate.Normalized.Span.Split("; "u8))
+        {
+            if (SpdxExpressionRelation.NamesSharedText(candidate.Normalized.Span[range], license.Span)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>Tests whether an SBOM declares a license that Ol read, in a listing or as a single expression.</summary>

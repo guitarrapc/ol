@@ -80,7 +80,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 ## Expected Results
 
-**Declared** is the value the package supplies: an independent declaration, or a reference to a document. **Today** is the result at `780754c` for a synthetic npm package without registry or GitHub evidence. **Bold** marks a gap. "Reported" means reported as unconfirmed.
+**Declared** is the value the package supplies: an independent declaration, or a reference to a document. **Today** is the current result for a synthetic npm package without registry or GitHub evidence. **Bold** marks a gap. "Reported" means reported as unconfirmed. `LicenseDocumentExpectationTests` records the same two answers for twelve real documents that a template accepts.
 
 ### Documents
 
@@ -112,7 +112,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 | Document | Declared | Expected | Today |
 |---|---|---|---|
 | Apache-2.0 text | none | `matched` `Apache-2.0` | as expected |
-| Apache-2.0 text with `"{}"` for `"[]"` in its appendix | none | `matched` `Apache-2.0`, by a rule limited to that appendix | `matched` `Apache-2.0`, **by its URL** |
+| Apache-2.0 text with `"{}"` for `"[]"` in its appendix | none | `matched` `Apache-2.0`, by [a rule limited to that appendix](spdx.md#contract-spdx-license-text-tolerated) | as expected |
 | Apache-2.0 text, then an unknown sentence | none | Apache-2.0 detected, not `matched` | **`matched` `Apache-2.0`** |
 | Apache-2.0 text with paid, non-commercial grants | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
 | The same changed text | `Apache-2.0` | `matched` `Apache-2.0`, reported | `matched` `Apache-2.0`, **not reported** |
@@ -141,9 +141,9 @@ Today a `matched` component has one resolved expression, and an unidentified doc
 | Known additional terms are not recognized | They are ordinary text |
 | No policy requires unconfirmed items to be resolved | `check` prints how many components have an unidentified document |
 
-Two dependencies between them:
+Two things to know before closing them:
 
-- **Accept the `"{}"` appendix before closing the URL gap.** In a sample of 2,863 license files from five ecosystems, 142 package versions without a declaration, 133 of them in Go, hold a file with at least half of a license text that only a URL resolves. Reading `"{}"` as `"[]"` left 42. The rule must stay limited to that appendix, stay apart from what the SPDX guidelines accept, and still reject changed grants.
+- **Closing the URL gap costs answers.** In a sample of 2,863 license files from five ecosystems, 42 package versions without a declaration hold a file with at least half of a license text that only a URL resolves. Before the `"{}"` appendix was accepted there were 142.
 - **Record unexplained parts before adding a policy on them.** Otherwise the policy passes a restriction that Ol did not see. An option for unidentified documents alone could come earlier if its name and contract say so.
 
 ## Open Questions

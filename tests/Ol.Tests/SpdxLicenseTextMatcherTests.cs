@@ -2022,6 +2022,102 @@ public sealed class SpdxLicenseTextMatcherTests
         => RenderTemplate(ReadBundledTemplates().Single(template => template.LicenseId == "Apache-2.0").Template, keepOptional: true, static () => false);
 
     [Test]
+    [Arguments("\"{}\"")]
+    [Arguments("'{}'")]
+    [Arguments("\u201c{}\u201d")]
+    [Arguments("`{}`")]
+    [Arguments("\n\"{}\"\n")]
+    public async Task Match_ApacheAppendixWithCurlyBrackets_ResolvesApacheFromTheTemplate(string brackets)
+    {
+        var text = ReadApacheText();
+        var curly = text.Replace("\"[]\"", brackets, StringComparison.Ordinal);
+        await Assert.That(curly).IsNotEqualTo(text);
+
+        foreach (var written in (string[])[curly, curly.Replace("[yyyy] [name of copyright owner]", "{yyyy} {name of copyright owner}", StringComparison.Ordinal)])
+        {
+            await Assert.That(SpdxData.Load(null).Matcher.TryMatch(Encoding.UTF8.GetBytes(written), out var licenseId, out var kind)).IsTrue();
+            await Assert.That(licenseId).IsEqualTo("Apache-2.0");
+            await Assert.That(kind).IsEqualTo(SpdxLicenseTextMatchKind.Template);
+            // The SPDX matching guidelines do not name this difference.
+            await Assert.That(SpdxData.Load(null, strict: true).Matcher.TryMatch(Encoding.UTF8.GetBytes(written), out _)).IsFalse();
+        }
+    }
+
+    [Test]
+    [Arguments("()")]
+    [Arguments("<>")]
+    [Arguments("{]")]
+    [Arguments("[}")]
+    [Arguments("{ }")]
+    [Arguments("{x}")]
+    [Arguments("{}{}")]
+    [Arguments("")]
+    public async Task Match_ApacheAppendixWithOtherBrackets_DoesNotMatchTheTemplate(string brackets)
+    {
+        // This matcher reads no URL, so only a template can answer.
+        var text = ReadApacheText().Replace("\"[]\"", $"\"{brackets}\"", StringComparison.Ordinal);
+
+        await Assert.That(CreateBundledMatcher().TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("ECL-2.0")]
+    [Arguments("ImageMagick")]
+    [Arguments("SHL-0.5")]
+    [Arguments("SHL-0.51")]
+    public async Task Match_CurlyBracketsInTheAppendixOfAnotherLicense_DoNotMatchTheTemplate(string licenseId)
+    {
+        var text = RenderTemplate(ReadBundledTemplates().Single(template => template.LicenseId == licenseId).Template, keepOptional: true, static () => false);
+        var curly = text.Replace("\"[]\"", "\"{}\"", StringComparison.Ordinal);
+        var matcher = CreateBundledMatcher();
+
+        await Assert.That(curly).IsNotEqualTo(text);
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsTrue();
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(curly), out _)).IsFalse();
+    }
+
+    private const string AppendixSentence = "To apply the Apache License to your work, attach the following boilerplate notice, with the fields enclosed by brackets \"[]\" replaced with your own identifying information.";
+
+    [Test]
+    [Arguments(AppendixSentence, true)]
+    [Arguments("Terms. " + AppendixSentence + " More terms.", true)]
+    [Arguments("the fields enclosed by brackets \"[]\" replaced with your own identifying information.", false)]
+    [Arguments("To apply the Apache License to your work, use \"[]\" replaced with your own identifying information.", false)]
+    [Arguments("To apply the Apache License to your work, attach the following boilerplate notice, with the fields enclosed by brackets \"[]\" removed.", false)]
+    [Arguments("You may use an array \"[]\" here.", false)]
+    public async Task Match_CurlyBracketsInATemplate_StandOnlyInTheApacheAppendixSentence(string template, bool expected)
+        => await AssertToleratedAsync(template, template.Replace("[]", "{}", StringComparison.Ordinal), expected);
+
+    [Test]
+    public async Task Match_ApacheAppendixWithCurlyBracketsAndChangedTerms_DoesNotMatchTheTemplate()
+    {
+        var text = ReadApacheText().Replace("\"[]\"", "\"{}\"", StringComparison.Ordinal);
+        // This matcher reads no URL, so only a template can answer.
+        var matcher = CreateBundledMatcher();
+        await Assert.That(matcher.TryMatch(Encoding.UTF8.GetBytes(text), out _)).IsTrue();
+        (string Original, string Changed)[] changes =
+        [
+            ("perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable", "revocable, non-commercial, royalty-bearing"),
+            ("no-charge, ", ""),
+            ("royalty-free", "royalty-bearing"),
+            ("4. Redistribution.", "4. Redistribution. Commercial use is prohibited."),
+            ("You may reproduce and distribute", "You may not reproduce and distribute"),
+            ("END OF TERMS AND CONDITIONS", "10. Commercial use is prohibited. END OF TERMS AND CONDITIONS"),
+            ("identifying information.", "identifying information and a paid license."),
+            ("limitations under the License.", "limitations under the License. Commercial use is prohibited."),
+        ];
+        var wrong = new List<string>();
+        foreach (var (original, changed) in changes)
+        {
+            var altered = text.Replace(original, changed, StringComparison.Ordinal);
+            if (altered == text) wrong.Add($"{original}: change did nothing");
+            if (matcher.TryMatch(Encoding.UTF8.GetBytes(altered), out _)) wrong.Add($"{original}: resolved");
+        }
+
+        await Assert.That(string.Join('\n', wrong)).IsEqualTo("");
+    }
+
+    [Test]
     [Arguments("before")]
     [Arguments("between")]
     [Arguments("after")]

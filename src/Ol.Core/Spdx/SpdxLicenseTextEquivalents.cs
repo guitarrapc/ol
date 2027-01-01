@@ -4,7 +4,7 @@ namespace Ol.Core.Spdx;
 
 /// <summary>Holds the spellings that are equivalent and interchangeable.</summary>
 /// <remarks>
-/// All groups but the last are the ones the SPDX matching guidelines declare: the words are the SPDX equivalent words list. The guidelines also make <c>http://</c> equal to
+/// All groups but the last two are the ones the SPDX matching guidelines declare: the words are the SPDX equivalent words list. The guidelines also make <c>http://</c> equal to
 /// <c>https://</c>, and the copyright sign equal to <c>(c)</c>. A space in a form stands for any whitespace.
 /// A template compiles each occurrence into the alternatives of its group, so documents are compared as
 /// written and a variable's <c>match</c> expression sees the text it was written for.
@@ -26,10 +26,19 @@ internal static class SpdxLicenseTextEquivalents
         ["wilfull", "wilful"], ["http://", "https://"], ["(c)", "\u00a9"],
         // The list has no such entry and says that it is not exhaustive, so this group is this project's decision.
         ["noninfringement", "non-infringement", "non infringement"],
+        // Copies of Apache-2.0 show one pair or the other in the appendix. Also this project's decision, and only in that sentence.
+        ["[]", "{}"],
     ];
 
+    /// <summary>The group of the brackets, which are equivalent only between <see cref="BeforeBrackets"/> and <see cref="AfterBrackets"/>.</summary>
+    private static readonly int BracketGroup = Groups.Length - 1;
+
+    // Folded, as literal text is compared. A space stands for any whitespace.
+    private const string BeforeBrackets = "to apply the apache license to your work, attach the following boilerplate notice, with the fields enclosed by brackets \"";
+    private const string AfterBrackets = "\" replaced with your own identifying information";
+
     /// <summary>The number of leading groups that the SPDX matching guidelines declare, which are the ones strict matching applies.</summary>
-    private static readonly int GuidelineGroupCount = Groups.Length - 1;
+    private static readonly int GuidelineGroupCount = Groups.Length - 2;
 
     // Indexed by the first character of a form, so a template character that begins none costs one lookup.
     private static readonly FrozenDictionary<char, int[]> GroupsByFirstCharacter = CreateIndex();
@@ -74,6 +83,7 @@ internal static class SpdxLicenseTextEquivalents
                 // Forms of one group that begin alike differ later, so the longest one that fits is the one written.
                 var spelled = MeasureForm(literal, position, form);
                 if (spelled <= length) continue;
+                if (candidate == BracketGroup && !IsInAppendix(literal, position, spelled)) continue;
                 // A rule beside the literal may accept the rest of a longer word, so the spelling is not known to be a whole one.
                 if (!isGuideline
                     && (SpdxLicenseTemplateProgram.TouchesRuleBefore(literal, position, startsTemplate)
@@ -84,6 +94,28 @@ internal static class SpdxLicenseTextEquivalents
         }
 
         return length != 0;
+    }
+
+    /// <summary>Tests whether brackets stand in the sentence of the Apache-2.0 appendix that shows them.</summary>
+    private static bool IsInAppendix(ReadOnlySpan<char> literal, int position, int length)
+    {
+        if (MeasureForm(literal, position + length, AfterBrackets) == 0) return false;
+        var index = position;
+        for (var expected = BeforeBrackets.Length - 1; expected >= 0; expected--)
+        {
+            if (BeforeBrackets[expected] == ' ')
+            {
+                var end = index;
+                while (index > 0 && char.IsWhiteSpace(literal[index - 1])) index--;
+                if (index == end) return false;
+            }
+            else if (index == 0 || SpdxLicenseTemplateProgram.Fold(literal[--index]) != BeforeBrackets[expected])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Measures the text that spells a form as whole words, or returns zero.</summary>

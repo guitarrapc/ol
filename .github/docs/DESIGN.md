@@ -16,6 +16,7 @@ Root, direct, transitive, and unknown relationships remain explicit so an incomp
 
 We preserve raw claims, normalized SPDX expressions, provenance, disagreements, and collection failures from every evidence source.
 We normalize strictly against versioned SPDX data and report uncertainty rather than turning vague text or source precedence into false certainty.
+The [license resolution principles](specs/resolution.md#principles) apply this to license decisions.
 
 ### Facts Before Policy
 
@@ -71,6 +72,7 @@ Olは、すべてのOSS依存関係について、そのライセンス状態を
 
 すべての証拠ソースについて、生の主張、正規化されたSPDX式、来歴、不一致、収集失敗を保持します。
 バージョン管理されたSPDXデータに対して厳密に正規化し、曖昧な文言やソースの優先順位を誤った確実性へ変換せず、不確実性として報告します。
+ライセンス判定での具体的な原則は、[ライセンス解決の原則](specs/resolution.md#principles)に記録します。
 
 ### ポリシーより先に事実
 

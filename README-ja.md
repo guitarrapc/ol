@@ -26,6 +26,15 @@ ol自身は依存関係を解決しません。これは各言語の依存解決
 - CycloneDXまたはSPDX形式のJSON SBOM
 - npm/Cargo/NuGetなどのパッケージマネージャーによる解決済み入力（`package-lock.json`、`cargo-metadata.json`、`project.assets.json`など）
 
+### ライセンス判定の原則
+
+- **証拠が示すことだけを結論にする。** ライセンス文書の一部や、文書中のライセンスURLを認識しても、文書全体を識別したことにはしません。
+- **根拠のない関係を作らない。** ライセンスを`AND`や`OR`でつなぐのは、証拠がそう示すときだけです。
+- **矛盾する証拠で、不合格を合格に変えない。** 証拠の順番でも結果を変えません。
+- **確認できなかったことを示す。** それを許容するかは利用者が決めます。
+
+これらは目標で、現在のバージョンはすべてを満たしてはいません。[原則の全文](.github/docs/specs/resolution.md#principles)、[`matched`と終了コード`0`が保証すること](.github/docs/specs/resolution.md#guarantees)、[満たしていない点](.github/docs/specs/resolution.md#conformance)は仕様書（英語）にあります。
+
 ## クイックスタート
 
 GitHubのReleases ページから利用OS向けアセットをダウンロードし、`ol`（Windows は `ol.exe`）を任意の場所に配置します。

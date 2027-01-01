@@ -117,6 +117,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 | Apache-2.0 text with paid, non-commercial grants | none | Reference detected, not `matched` | `unknown`, as above |
 | The same changed text | `Apache-2.0` | `matched` `Apache-2.0`, reported | `matched` `Apache-2.0`, reported as an unidentified document |
 | The same changed text | `MIT` | `conflict` | as expected |
+| The same changed text, and a second file with the GPL-3.0 text | none | `conflict` | as expected |
 | "NOT licensed under the Apache License", with its URL | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
 | Only the Apache-2.0 URL | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
 | Only the Apache-2.0 URL | `MIT` | [Open](#open-questions) | `conflict` |
@@ -132,11 +133,11 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 ## Conformance
 
-Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one, without changing the result. Exit code `0` does not yet mean that Ol explained the license documents.
+Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. Neither changes the result. A document that [reproduces most of a license text](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. Exit code `0` does not yet mean that Ol explained the license documents.
 
 | Gap | Current behavior |
 |---|---|
-| A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves whatever else it says |
+| A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves with any other words in it, except a [passage of another license](spdx.md#contract-spdx-license-text-single-answer) |
 | Text accepted by a template variable counts as explained | Terms before the MIT text are invisible |
 | Unexplained parts, and licenses in a document that has them, are not recorded | The whole document is either identified or unidentified |
 | Known additional terms are not recognized | They are ordinary text |

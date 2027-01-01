@@ -206,9 +206,11 @@ public sealed class LicenseAllowPolicy
         var candidateCount = component.CandidateCount;
         for (var i = 0; i < candidateCount; i++)
         {
-            var normalized = component.GetCandidate(i).Normalized;
+            var candidate = component.GetCandidate(i);
+            // The failed text names a license without stating it, which is enough to keep a forbidden one from being deferred.
+            var normalized = LicenseReconciler.IsFailedText(candidate) ? candidate.Raw : candidate.Normalized;
             if (normalized.IsEmpty) continue;
-            if (component.GetCandidate(i).Kind == LicenseCandidateKind.SharedText)
+            if (candidate.Kind == LicenseCandidateKind.SharedText)
             {
                 if (!IsAnyMemberAllowed(normalized.Span)) return false;
                 continue;
@@ -403,6 +405,13 @@ public sealed class LicenseAllowPolicy
         for (var i = 0; i < candidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
+            if (LicenseReconciler.IsFailedText(candidate))
+            {
+                // It states no license, so it allows nothing, but the one it names still has to be allowed.
+                if (!SpdxExpression.TryEvaluatePolicy(candidate.Raw.Span, spdxLicenseIndex, allowedLicenses, out var named) || !named) return false;
+                continue;
+            }
+
             if (candidate.Normalized.IsEmpty || repetitions is not null && repetitions.Contains(candidate.Raw)) continue;
             if (IsRepetition(component, candidate))
             {

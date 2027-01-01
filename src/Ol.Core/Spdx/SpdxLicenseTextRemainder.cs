@@ -238,7 +238,7 @@ internal static class SpdxLicenseTextRemainder
         {
             if (IsMark(word)) return false;
             // "Yahoo! Inc."
-            if (IsOneOf(Word(word), Abbreviations)) return true;
+            if (EndsName(word, end)) return true;
             var gap = Before(word);
             if (gap.IndexOfAny(UnspacedSentenceEnds) >= 0 || gap.IndexOfAny('!', '?') >= 0) return false;
             var previous = Word(word - 1);
@@ -252,17 +252,32 @@ internal static class SpdxLicenseTextRemainder
             return isInitial && IsNamePart(word, end);
         }
 
+        /// <summary>Tells "Inc." and "Ltd, 2024" from the first word of a sentence that is spelled like an abbreviation, as in "Co-branding is prohibited".</summary>
+        private readonly bool EndsName(int word, int end)
+        {
+            if (!IsOneOf(Word(word), Abbreviations)) return false;
+            return IsSetOff(word, end) || IsReserved(word + 1, end) || IsMark(word + 1) || JoinsNames(word + 1, end);
+        }
+
+        /// <summary>Tests whether nothing or a mark that can stand after a name follows a word. A hyphen is not one, as in "Non-commercial".</summary>
+        private readonly bool IsSetOff(int word, int end)
+            => word + 1 == end || Before(word + 1).TrimStart() is ['.' or ',' or ';' or ')' or '(' or '<' or '&', ..];
+
         /// <summary>Tells a family name or an initial from the first word of a sentence, which goes on without capitals, as in "X. Commercial use is prohibited".</summary>
         private readonly bool IsNamePart(int word, int end)
             => char.IsUpper(Word(word)[0])
-            && (word + 1 == end || Before(word + 1).IndexOfAnyExcept(' ', '\t') >= 0 || !char.IsLower(Word(word + 1)[0]) || JoinsNames(word + 1, end));
+            && (IsSetOff(word, end) || !char.IsLower(Word(word + 1)[0]) || JoinsNames(word + 1, end));
 
-        /// <summary>Tells "and contributors" and "van Doe" from "and distribution are prohibited".</summary>
+        /// <summary>
+        /// Tells "and contributors" and "van Doe" from "and distribution are prohibited". It reads no further than the
+        /// sentence, because the next one is read from its own start, and "al. and al. and" would be read many times.
+        /// </summary>
         private readonly bool JoinsNames(int word, int end)
         {
             while (word < end && char.IsLower(Word(word)[0]) && IsOneOf(Word(word), NameConnectors))
             {
                 word++;
+                if (word < end && EndsSentence(Before(word))) return false;
                 if (word == end || char.IsUpper(Word(word)[0]) || IsOneOf(Word(word), HolderWords)) return true;
             }
 

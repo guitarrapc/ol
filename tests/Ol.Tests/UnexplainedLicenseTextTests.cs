@@ -129,6 +129,11 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("Copying and distribution are prohibited", 5)]
     [Arguments("La licence interdit toute utilisation commerciale", 6)]
     [Arguments("10 users may use this", 5)]
+    [Arguments("Co-branding is prohibited", 4)]
+    [Arguments("Al distribuir este software debe pagar", 6)]
+    [Arguments("Non-commercial use only", 4)]
+    [Arguments("St. Louis offices must pay", 5)]
+    [Arguments("LLC members must pay", 4)]
     public async Task TryIdentify_SentenceAfterANotice_IsMeasuredLikeTheSentenceAlone(string sentence, int words)
     {
         string[] notices =
@@ -155,6 +160,7 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("All rights reserved ")]
     [Arguments("Copyright 2024 Jane Doe. ")]
     [Arguments("J. and the ")]
+    [Arguments("al. and ")]
     public async Task TryIdentify_NoticesRepeatedInOneLine_AreReadInLinearTime(string repeated)
     {
         var watch = Stopwatch.StartNew();

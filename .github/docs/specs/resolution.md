@@ -51,9 +51,9 @@ Ol reports complete texts, shared texts, references, known additional terms and 
 
 The collected evidence resolves one SPDX license expression, and no identified evidence is incompatible with it. The absence of a contradiction is necessary, not sufficient.
 
-- **Without an independent declaration**, the expression must come from fully explained documents. A reference does not establish it. Several incomplete documents do not establish it by naming the same license.
+- **When resolution relies solely on documents that Ol read**, the expression must come from fully explained ones. A reference does not establish it. Several incomplete documents do not establish it by naming the same license.
 - **With an independent declaration**, unconfirmed items can remain. Ol reports them apart from the expression.
-- A known additional term or a contradiction is never an unconfirmed item. Ol knows what it is, so it takes part in reconciliation.
+- A known additional term or a contradiction is never an unconfirmed item. Ol knows what it is, so it takes part in reconciliation. An additional term prevents `matched` unless the expression accounts for it, as `WITH` does for an SPDX exception.
 
 `matched` does not mean that Ol collected every license document.
 
@@ -97,7 +97,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 | MIT text, unknown sentence before | `SEE LICENSE IN LICENSE` | Not `matched` | **`matched` `MIT`** |
 | Two files, each the MIT text with another unknown sentence before | none | Not `matched` | **`matched` `MIT`** |
 | The same two files | `MIT` | `matched` `MIT`, both reported | `matched` `MIT`, **neither reported** |
-| MIT text, recognized additional term | any | Not `matched` | **Ol recognizes none, so as an unknown sentence** |
+| MIT text, recognized Commons Clause | `MIT` or none | Not `matched` | **Not recognized, so as an unknown sentence** |
 | MIT text, then BSD-3-Clause text | none | Both detected, not `matched` | `unknown`, **neither reported** |
 | BSD-3-Clause text | `MIT` | `conflict` | as expected |
 | GPL-3.0 text | none | `ambiguous`, both grants named | as expected |
@@ -124,14 +124,14 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 | Report | Policy | Expected | Today |
 |---|---|---|---|
-| `matched` `MIT` with an unconfirmed item | Allows `MIT` | Pass, item counted | Pass, **only unidentified documents counted** |
+| `matched` `MIT` with an unconfirmed item | Allows `MIT` | Pass, reported | Pass, **only unidentified documents reported** |
 | `matched` `MIT` with an unconfirmed item | Allows `MIT`, requires items to be resolved | Not a pass | **No such policy** |
 | `matched` `MIT`, from a version that did not look for unexplained parts | Allows `MIT`, requires items to be resolved | Not a pass | **No such policy** |
 | Declared `MIT`, before and after contradicting Apache-2.0 evidence | Allows `Apache-2.0` | Fails both times | as expected |
 
 ## Conformance
 
-Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and [counted by `check`](cli.md#contract-check-unidentified-documents) without changing the result. Exit code `0` does not yet mean that Ol explained the license documents.
+Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one, without changing the result. Exit code `0` does not yet mean that Ol explained the license documents.
 
 | Gap | Current behavior |
 |---|---|
@@ -139,7 +139,7 @@ Today a `matched` component has one resolved expression, and an unidentified doc
 | Text accepted by a template variable counts as explained | Terms before the MIT text are invisible |
 | Unexplained parts, and licenses in a document that has them, are not recorded | The whole document is either identified or unidentified |
 | Known additional terms are not recognized | They are ordinary text |
-| No policy requires unconfirmed items to be resolved | `check` prints a count of unidentified documents |
+| No policy requires unconfirmed items to be resolved | `check` prints how many components have an unidentified document |
 
 Two dependencies between them:
 
@@ -154,4 +154,4 @@ Each needs a decision before the change that depends on it.
 - **A reference beside a different declaration.** `MIT` is declared and the document holds only the Apache-2.0 URL. The reference does not show that Apache-2.0 applies, so it could be a contradiction or an unconfirmed item.
 - **A second complete text beside a declaration.** `MIT` is declared and one file holds the MIT text and another license's text. Calling it a contradiction stops packages that only ship third-party notices. Calling it unconfirmed can hide a real one.
 - **An unidentified document beside an explained one, without a declaration.** Today the explained one resolves the component and the other is reported.
-- **Detections by other tools.** GitHub and SBOM producers name a license without showing whether the document was fully explained. May one of them alone establish `matched`, as today?
+- **Detections by other tools.** GitHub and SBOM producers name a license without showing whether the document was fully explained. May one of them establish `matched` without a declaration or a fully explained document, as today?

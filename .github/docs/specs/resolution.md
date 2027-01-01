@@ -133,7 +133,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 ## Conformance
 
-Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. Neither changes the result. A document that [reproduces most of a license text](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. Exit code `0` does not yet mean that Ol explained the license documents.
+Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. Neither changes the result. A document that [reproduces most of a license text and names it by URL](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. One without such a URL is only unidentified. Exit code `0` does not yet mean that Ol explained the license documents.
 
 | Gap | Current behavior |
 |---|---|
@@ -155,5 +155,5 @@ Each needs a decision before the change that depends on it.
 - **Short notices.** May the exact wording of a notice, such as the one Apache-2.0 recommends, establish the license? A URL alone does not.
 - **A reference beside a different declaration.** `MIT` is declared and the document holds only the Apache-2.0 URL. The reference does not show that Apache-2.0 applies, so it could be a contradiction or an unconfirmed item.
 - **A second complete text beside a declaration.** `MIT` is declared and one file holds the MIT text and another license's text. Calling it a contradiction stops packages that only ship third-party notices. Calling it unconfirmed can hide a real one.
-- **An unidentified document beside an explained one, without a declaration.** Today the explained one resolves the component and the other is reported.
+- **An unidentified document beside an explained one, without a declaration.** Today the explained one resolves the component and the other is reported, unless the other is a [failed text](spdx.md#contract-spdx-license-text-declared-url) of a license that the explained one does not name. That is a `conflict`.
 - **Detections by other tools.** GitHub and SBOM producers name a license without showing whether the document was fully explained. May one of them establish `matched` without a declaration or a fully explained document, as today?

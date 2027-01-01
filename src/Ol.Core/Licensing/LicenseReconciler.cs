@@ -232,40 +232,44 @@ public static class LicenseReconciler
     /// <param name="claim">What the text contradicts.</param>
     /// <returns>The identifier of the failed text, or an empty value.</returns>
     /// <remarks>
-    /// A shared text is another document, so each one has to name it. The members of a listing are separate claims, and
-    /// one of them is enough. Without this, a changed Apache-2.0 text beside the GPL passed where only the GPL is allowed.
+    /// Every shared text and every listing has to name it. One entry of a listing is enough, but a listing does not speak
+    /// for another one: a detected listing that holds Apache-2.0 does not settle a declared one that does not. Without
+    /// this, a changed Apache-2.0 text beside the GPL passed where only the GPL is allowed.
     /// </remarks>
     private static Utf8Slice FindUnnamedFailedText(in ScanComponent component, out Utf8Slice claim)
     {
-        claim = default;
         for (var i = 0; i < component.CandidateCount; i++)
         {
             var failed = component.GetCandidate(i);
             if (!IsFailedText(failed)) continue;
-            var isNamed = false;
+            // The first entry of the listing being read, until an entry of it names the license.
             claim = default;
             for (var j = 0; j < component.CandidateCount; j++)
             {
                 var other = component.GetCandidate(j);
-                if (other.Kind is not (LicenseCandidateKind.SharedText or LicenseCandidateKind.LicenseSet) && other.Evidence.ListingEntry != SbomListingEntry.Read) continue;
-                if (NamesLicense(other, failed.Raw))
+                var isEntry = other.Evidence.ListingEntry == SbomListingEntry.Read;
+                if (!isEntry && other.Kind is not (LicenseCandidateKind.SharedText or LicenseCandidateKind.LicenseSet)) continue;
+                if (isEntry && other.Evidence.StartsListing)
                 {
-                    isNamed = true;
-                    continue;
+                    if (!claim.IsEmpty) return failed.Raw;
+                    claim = other.Normalized;
                 }
 
-                if (other.Kind == LicenseCandidateKind.SharedText)
+                if (NamesLicense(other, failed.Raw))
+                {
+                    if (isEntry) claim = default;
+                }
+                else if (!isEntry)
                 {
                     claim = other.Normalized;
                     return failed.Raw;
                 }
-
-                if (claim.IsEmpty) claim = other.Normalized;
             }
 
-            if (!isNamed && !claim.IsEmpty) return failed.Raw;
+            if (!claim.IsEmpty) return failed.Raw;
         }
 
+        claim = default;
         return default;
     }
 

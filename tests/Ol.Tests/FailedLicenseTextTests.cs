@@ -1,3 +1,4 @@
+using System.Text;
 using Ol.Core;
 using Ol.Core.Licensing;
 using Ol.Core.PackageManagers;
@@ -96,21 +97,41 @@ public sealed class FailedLicenseTextTests
     }
 
     [Test]
+    [Arguments("MIT|BSD-3-Clause", "", LicenseStatus.Conflict)]
+    [Arguments("MIT|BSD-3-Clause", "Apache-2.0", LicenseStatus.Conflict)]
+    [Arguments("MIT|BSD-3-Clause", "Apache-2.0|MIT", LicenseStatus.Conflict)]
+    [Arguments("MIT|BSD-3-Clause", "MIT|Apache-2.0", LicenseStatus.Conflict)]
+    [Arguments("MIT|BSD-3-Clause", "MIT|BSD-3-Clause", LicenseStatus.Conflict)]
+    [Arguments("", "MIT|BSD-3-Clause", LicenseStatus.Conflict)]
+    [Arguments("MIT|Apache-2.0", "", LicenseStatus.Ambiguous)]
+    [Arguments("", "MIT|Apache-2.0", LicenseStatus.Ambiguous)]
+    [Arguments("MIT|Apache-2.0", "MIT|Apache-2.0", LicenseStatus.Ambiguous)]
+    public async Task Check_FailedTextBesideCycloneDxListings_EachHasToNameIt(string declared, string detected, LicenseStatus status)
+    {
+        var json = $$"""{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"example","version":"1.0.0","purl":"pkg:npm/example@1.0.0","licenses":{{List(declared)}},"evidence":{"licenses":{{List(detected)}} } } ] }""";
+        var component = Collect(DependencyInputScanner.Scan(Encoding.UTF8.GetBytes(json), Index).Components[0], ("LICENSE", Changed));
+
+        await Assert.That(component.Status).IsEqualTo(status);
+        await Assert.That(Policy("MIT", "BSD-3-Clause", "Apache-2.0").Evaluate([component]).Length).IsEqualTo(status == LicenseStatus.Conflict ? 1 : 0);
+
+        static string List(string ids) => $"[{string.Join(',', ids.Split('|', StringSplitOptions.RemoveEmptyEntries).Select(id => $$$"""{"license":{"id":"{{{id}}}"} }"""))}]";
+    }
+
+    [Test]
     public async Task Check_FailedTextBesideAnyOtherEvidence_IsNeverMorePermissiveThanTheEvidenceWithoutIt()
     {
         var index = SpdxData.Load(null).Index;
-        LicenseCandidate[] claims =
+        LicenseCandidate[][] claims =
         [
             .. new[] { "MIT", "Apache-2.0", "MIT OR Apache-2.0", "MIT AND Apache-2.0", "Apache-2.0 WITH LLVM-exception", "GPL-3.0-only", "Apache 2", "License :: OSI Approved :: MIT License" }
-                .Select(value => Claim(value, index, SbomLicenseField.None, SbomListingEntry.None)),
+                .Select(value => new[] { Claim(value, index, SbomLicenseField.None, SbomListingEntry.None) }),
             .. new[] { "MIT", "Apache-2.0", "MIT OR Apache-2.0" }
-                .Select(value => Claim(value, index, SbomLicenseField.CycloneDxEvidenceLicenses, SbomListingEntry.None)),
-            .. new[] { "MIT", "BSD-3-Clause", "Apache-2.0" }
-                .SelectMany(value => new[] { SbomLicenseField.CycloneDxLicenses, SbomLicenseField.CycloneDxEvidenceLicenses }
-                    .Select(field => Claim(value, index, field, SbomListingEntry.Read) with { Status = LicenseStatus.Ambiguous })),
-            Set("MIT; BSD-3-Clause", index),
-            Set("MIT; Apache-2.0", index),
-            LicenseCandidateFactory.CreateFromDocument("GPL-3.0-only; GPL-3.0-or-later", SpdxLicenseTextMatchKind.SharedTemplate, index, DocumentEvidence),
+                .Select(value => new[] { Claim(value, index, SbomLicenseField.CycloneDxEvidenceLicenses, SbomListingEntry.None) }),
+            .. new[] { SbomLicenseField.CycloneDxLicenses, SbomLicenseField.CycloneDxEvidenceLicenses }
+                .SelectMany(field => new[] { Listing(field, "MIT", "BSD-3-Clause"), Listing(field, "MIT", "Apache-2.0"), Listing(field, "Apache-2.0", "BSD-3-Clause") }),
+            [Set("MIT; BSD-3-Clause", index)],
+            [Set("MIT; Apache-2.0", index)],
+            [LicenseCandidateFactory.CreateFromDocument("GPL-3.0-only; GPL-3.0-or-later", SpdxLicenseTextMatchKind.SharedTemplate, index, DocumentEvidence)],
         ];
         string[] ids = ["MIT", "Apache-2.0", "BSD-3-Clause", "GPL-3.0-only", "GPL-3.0-or-later"];
         var policies = Enumerable.Range(1, (1 << ids.Length) - 1)
@@ -124,7 +145,12 @@ public sealed class FailedLicenseTextTests
             {
                 for (var c = b; c < claims.Length; c++)
                 {
-                    LicenseCandidate[] others = [.. new[] { a, b, c }.Distinct().Select(i => claims[i])];
+                    LicenseCandidate[] others = [.. new[] { a, b, c }.Distinct().SelectMany(i => claims[i])];
+                    // The same claims without the last one, which the failed text stands beside before it is added.
+                    LicenseCandidate[] fewer = [.. new[] { a, b }.Distinct().SelectMany(i => claims[i])];
+                    var failedBefore = Reconcile([.. fewer, Document(index, failed: true)]);
+                    // A single expression can settle a question, a detected one included. A listing, a set and a shared text cannot.
+                    var resolves = claims[c] is [{ Status: LicenseStatus.Matched }];
                     var without = Reconcile(others);
                     var failed = Reconcile([.. others, Document(index, failed: true)]);
                     var failedFirst = Reconcile([Document(index, failed: true), .. others]);
@@ -133,6 +159,7 @@ public sealed class FailedLicenseTextTests
                     {
                         var passes = Passes(policy, failed);
                         var allowsIt = Passes(policy, apache);
+                        if (passes && !resolves && failedBefore.Status == LicenseStatus.Conflict) failures.Add($"passes after a claim that resolves nothing: {Show(others)}");
                         if (passes && !Passes(policy, without)) failures.Add($"passes only with the failed text: {Show(others)}");
                         if (passes && !namesIt) failures.Add($"passes beside claims that do not name it: {Show(others)}");
                         if (passes != Passes(policy, failedFirst)) failures.Add($"depends on the order: {Show(others)}");
@@ -156,6 +183,13 @@ public sealed class FailedLicenseTextTests
     private static LicenseCandidate Claim(string value, SpdxLicenseIndex index, SbomLicenseField field, SbomListingEntry entry)
         => LicenseCandidateFactory.Create(LicenseCandidateSource.DependencyInput, LicenseCandidateKind.License, Utf8Slice.FromString(value), index, new LicenseEvidence(LicenseEvidenceKind.DependencyInput, field, ListingEntry: entry));
 
+    private static LicenseCandidate[] Listing(SbomLicenseField field, params string[] ids)
+        => [.. ids.Select((id, i) =>
+        {
+            var entry = Claim(id, Index, field, SbomListingEntry.Read);
+            return entry with { Status = LicenseStatus.Ambiguous, Evidence = entry.Evidence with { StartsListing = i == 0 } };
+        })];
+
     private static LicenseCandidate Set(string members, SpdxLicenseIndex index)
         => LicenseCandidateFactory.CreateLicenseSet(LicenseCandidateSource.DependencyInput, Utf8Slice.FromString(members), index, new LicenseEvidence(LicenseEvidenceKind.DependencyInput));
 
@@ -169,18 +203,18 @@ public sealed class FailedLicenseTextTests
 
     private static ScanComponent Collect(string declared, params (string Name, string Text)[] documents)
     {
+        var component = new ScanComponent("example", "1.0.0", default, "npm", DependencyType.Direct, LicenseStatus.Unknown, "pkg:npm/example@1.0.0", default, default, []);
+        return Collect(declared.Length == 0 ? component : LicenseReconciler.AddCandidate(component, Claim(declared, Index, SbomLicenseField.None, SbomListingEntry.None)), documents);
+    }
+
+    private static ScanComponent Collect(ScanComponent component, params (string Name, string Text)[] documents)
+    {
         var directory = Directory.CreateTempSubdirectory("ol-failed-");
         try
         {
             foreach (var (name, text) in documents) File.WriteAllText(Path.Combine(directory.FullName, name), text);
             var spdx = SpdxData.Load(null);
-            ScanComponent[] components = [new("example", "1.0.0", default, "npm", DependencyType.Direct, LicenseStatus.Unknown, "pkg:npm/example@1.0.0", default, default, [])];
-            if (declared.Length != 0)
-            {
-                components[0] = LicenseReconciler.AddCandidate(components[0], LicenseCandidateFactory.Create(
-                    LicenseCandidateSource.DependencyInput, LicenseCandidateKind.License, Utf8Slice.FromString(declared), spdx.Index, new LicenseEvidence(LicenseEvidenceKind.DependencyInput)));
-            }
-
+            ScanComponent[] components = [component];
             PackageArtifactDocumentCollector.CollectConventional(directory.FullName, components, 0, spdx.Matcher, spdx.Index);
             return components[0];
         }

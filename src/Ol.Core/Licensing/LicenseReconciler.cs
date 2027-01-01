@@ -194,7 +194,7 @@ public static class LicenseReconciler
     /// <summary>
     /// Finds a license text in the package that <paramref name="expression"/> does not account for.
     /// </summary>
-    /// <returns>The identifiers that share the text, or an empty value when nothing contradicts the expression.</returns>
+    /// <returns>The identifiers of the text, or an empty value when nothing contradicts the expression.</returns>
     /// <remarks>
     /// Which of the identifiers applies is unknown, so the text alone resolves nothing. That it is none of the
     /// licenses the expression names is known, and staying silent about that let a package that declares ISC
@@ -209,6 +209,13 @@ public static class LicenseReconciler
                 && !SpdxExpressionRelation.NamesSharedText(expression.Span, candidate.Normalized.Span))
             {
                 return candidate.Normalized;
+            }
+
+            // A text that failed to match states no license, and keeps the identifier its URL names only as the raw value.
+            if (candidate.Status == LicenseStatus.Unknown && candidate.Evidence.PackageArtifact is not null && !candidate.Raw.IsEmpty
+                && !SpdxExpressionRelation.NamesSharedText(expression.Span, candidate.Raw.Span))
+            {
+                return candidate.Raw;
             }
         }
 

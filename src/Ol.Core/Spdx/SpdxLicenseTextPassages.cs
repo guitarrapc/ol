@@ -61,7 +61,9 @@ internal static class SpdxLicenseTextPassages
 
     /// <summary>Creates an empty set of run hashes.</summary>
     /// <remarks>The set is an open-addressing table at most half full, in which zero marks a free slot.</remarks>
-    public static ulong[] CreateSet() => new ulong[64];
+    public static ulong[] CreateSet() => new ulong[InitialSetLength];
+
+    private const int InitialSetLength = 64;
 
     private static void Add(ref ulong[] set, ref int count, ulong run)
     {
@@ -116,10 +118,8 @@ internal static class SpdxLicenseTextPassages
     /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
     /// <param name="own">The matched template's runs of <see cref="OwnLength"/> words, as <see cref="AddRuns"/> stores them.</param>
     /// <param name="passages">The source of every template's runs of <see cref="PassageLength"/> words, read only when the document has that many consecutive unexplained words.</param>
-    /// <param name="holdsOtherWords">Whether the document holds <see cref="PassageLength"/> consecutive unexplained words, which no template needs to have.</param>
-    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages, out bool holdsOtherWords)
+    public static bool HoldsPassage(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Func<ulong[]> passages)
     {
-        holdsOtherWords = false;
         const int window = (2 * PassageLength) + OwnLength - 2;
         var count = wordBounds.Length / 2;
         Span<bool> explained = stackalloc bool[window];
@@ -144,7 +144,6 @@ internal static class SpdxLicenseTextPassages
             {
                 unexplained = words[word - first] ? 0 : unexplained + 1;
                 if (unexplained < PassageLength) continue;
-                holdsOtherWords = true;
                 all ??= passages();
                 if (Contains(all, HashRun(foldedText, wordBounds, word + 1 - PassageLength, PassageLength))) return true;
             }
@@ -160,9 +159,11 @@ internal static class SpdxLicenseTextPassages
     /// <param name="own">The template's runs, as <see cref="AddRuns"/> stores them.</param>
     public static bool HoldsHalf(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own)
     {
+        var runs = (wordBounds.Length / 2) - OwnLength + 1;
+        // A set that has grown is more than a quarter full, so a short notice is told from the text without counting the runs.
+        if (own.Length > InitialSetLength && runs < own.Length / 8) return false;
         var missing = (own.Length - own.AsSpan().Count(0UL) + 1) / 2;
         // A document with fewer runs than that cannot hold them.
-        var runs = (wordBounds.Length / 2) - OwnLength + 1;
         if (missing == 0 || runs < missing) return false;
         var held = ArrayPool<bool>.Shared.Rent(own.Length);
         held.AsSpan(0, own.Length).Clear();

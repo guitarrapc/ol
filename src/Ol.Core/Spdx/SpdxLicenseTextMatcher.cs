@@ -25,6 +25,9 @@ public enum SpdxLicenseTextMatchKind : byte
 
     /// <summary>The document reproduces a text that SPDX publishes for several licenses, and does not say which one applies.</summary>
     SharedTemplate = 3,
+
+    /// <summary>The document reproduces most of a license text but fails to match it, and only the URL inside names the license.</summary>
+    FailedText = 4,
 }
 
 /// <summary>Provides the stable matcher identifiers persisted as evidence provenance.</summary>
@@ -34,7 +37,7 @@ public static class SpdxLicenseTextMatchKinds
     public static string ToMatcherId(this SpdxLicenseTextMatchKind value) => value switch
     {
         SpdxLicenseTextMatchKind.Template or SpdxLicenseTextMatchKind.SharedTemplate => "spdx-template",
-        SpdxLicenseTextMatchKind.DeclaredUrl => "spdx-license-url",
+        SpdxLicenseTextMatchKind.DeclaredUrl or SpdxLicenseTextMatchKind.FailedText => "spdx-license-url",
         _ => "",
     };
 }
@@ -203,7 +206,7 @@ public sealed class SpdxLicenseTextMatcher
     /// <returns><see langword="true" /> when the document names exactly one license.</returns>
     public bool TryMatch(ReadOnlySpan<byte> licenseTextUtf8, out string licenseId, out SpdxLicenseTextMatchKind kind)
     {
-        if (TryIdentify(licenseTextUtf8, out licenseId, out kind) && kind != SpdxLicenseTextMatchKind.SharedTemplate) return true;
+        if (TryIdentify(licenseTextUtf8, out licenseId, out kind) && kind is SpdxLicenseTextMatchKind.Template or SpdxLicenseTextMatchKind.DeclaredUrl) return true;
         licenseId = string.Empty;
         kind = SpdxLicenseTextMatchKind.None;
         return false;
@@ -214,9 +217,10 @@ public sealed class SpdxLicenseTextMatcher
     /// <param name="licenseIds">
     /// The resolved identifier. For <see cref="SpdxLicenseTextMatchKind.SharedTemplate"/>, the identifiers
     /// that share the text, separated by <c>; </c>. The document does not say which one applies.
+    /// For <see cref="SpdxLicenseTextMatchKind.FailedText"/>, the license whose text the document fails to match.
     /// </param>
     /// <param name="kind">The evidence that produced <paramref name="licenseIds"/>, for provenance.</param>
-    /// <returns><see langword="true" /> when the document names one license or one shared text.</returns>
+    /// <returns><see langword="true" /> when the document names one license, one shared text, or the license of a text that failed to match.</returns>
     public bool TryIdentify(ReadOnlySpan<byte> licenseTextUtf8, out string licenseIds, out SpdxLicenseTextMatchKind kind)
     {
         licenseIds = string.Empty;
@@ -315,7 +319,7 @@ public sealed class SpdxLicenseTextMatcher
             var words = wordBounds.AsSpan(0, boundCount);
             if (best >= 0)
             {
-                if (!IsOneText(best, tied) || HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(GetOwnRuns(best), foldedText, words, out _)) return false;
+                if (!IsOneText(best, tied) || HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(GetOwnRuns(best), foldedText, words)) return false;
                 if (tied is not null || patterns[best].GetGrants(patterns).Length != 0) return TryListShared(best, tied, text, foldedText, ref licenseId, ref kind);
                 licenseId = patterns[best].LicenseId;
             }
@@ -336,11 +340,11 @@ public sealed class SpdxLicenseTextMatcher
                 return true;
             }
 
-            // Only the URL named the license, and a text may hold its own URL, as Apache-2.0 does, beside the terms of another license.
-            // When the document reproduces that text, other words beside it can change its terms even if no template states them.
+            // Only the URL named the license, and a text may hold its own URL, as Apache-2.0 does. A document that reproduces
+            // the text has failed to match it, and the URL inside does not say how the two differ.
             var own = GetOwnRuns(FindPattern(licenseId));
-            if (HoldsAnotherLicensePassage(own, foldedText, words, out var holdsOtherWords) || (holdsOtherWords && SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own))) return false;
-            kind = SpdxLicenseTextMatchKind.DeclaredUrl;
+            if (HoldsAnotherLicensePassage(own, foldedText, words)) return false;
+            kind = SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own) ? SpdxLicenseTextMatchKind.FailedText : SpdxLicenseTextMatchKind.DeclaredUrl;
             return true;
         }
         finally
@@ -527,8 +531,8 @@ public sealed class SpdxLicenseTextMatcher
     /// document then states terms of two licenses, although it holds the complete text of at most one, and
     /// names neither alone.
     /// </remarks>
-    private bool HoldsAnotherLicensePassage(ulong[] own, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, out bool holdsOtherWords)
-        => SpdxLicenseTextPassages.HoldsPassage(foldedText, wordBounds, own, readPassages ??= GetPassages, out holdsOtherWords);
+    private bool HoldsAnotherLicensePassage(ulong[] own, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds)
+        => SpdxLicenseTextPassages.HoldsPassage(foldedText, wordBounds, own, readPassages ??= GetPassages);
 
     /// <summary>Gets the runs of words that a template explains. A license without a template, given as a negative index, explains none.</summary>
     private ulong[] GetOwnRuns(int patternIndex)

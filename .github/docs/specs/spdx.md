@@ -315,7 +315,7 @@ Lessons learned from measuring these rules on the bundled templates and on licen
 
 - Counting optional text as well made the first rule choose a wrong identifier for ten standard texts instead of one, so only required text is counted. The remaining one is `SMLNJ`, whose text without its optional parts resolves `StandardML-NJ`; SPDX deprecated `StandardML-NJ` in favour of `SMLNJ`, and both name the same license.
 - A limit on how much text a variable may accept was rejected. Files that repeat one license two or three times exceed any such limit that stops a two-license file, and the number has no basis in SPDX data.
-- The first two rules do not cover a document whose own template fails to match. When one more `#` in a Markdown heading made the `FSL-1.1-MIT` template reject its text, `MIT` still accepted it and the document resolved `MIT`. Ignoring [presentation marks](#contract-spdx-license-text-presentation) removes that cause, and a test writes every bundled text in ten presentations and requires the answer of the plain text. When another cause makes the template fail, such as a sentence in front of the text, the passage rule leaves the document unresolved, because what `MIT` accepted in front of its own text is text of the `FSL-1.1-MIT` template. Restrictive terms that SPDX has no template for remain invisible: placed in front of the MIT text, they resolve `MIT`. [The plan](../plans/plan_license_text_misresolution.md) records what was measured and the options.
+- The first two rules do not cover a document whose own template fails to match. When one more `#` in a Markdown heading made the `FSL-1.1-MIT` template reject its text, `MIT` still accepted it and the document resolved `MIT`. Ignoring [presentation marks](#contract-spdx-license-text-presentation) removes that cause, and a test writes every bundled text in ten presentations and requires the answer of the plain text. When another cause makes the template fail, such as a sentence in front of the text, the passage rule leaves the document unresolved, because what `MIT` accepted in front of its own text is text of the `FSL-1.1-MIT` template. Restrictive terms that SPDX has no template for still resolve `MIT` when they stand in front of the MIT text, and are only [recorded as unexplained](#contract-spdx-license-text-unexplained). [The plan](../plans/plan_license_text_misresolution.md) records what was measured and the options.
 
 <a id="contract-spdx-license-text-shared"></a>
 
@@ -339,6 +339,27 @@ The normal scan preparation constructs one matcher from the active SPDX snapshot
 
 Corpus decoding bounds both compressed input and decompressed strings, validates declared lengths and UTF-8, and rejects truncation or trailing decompressed data. Non-seekable input is copied only through the same compressed-size bound before decoding.
 
+<a id="contract-spdx-license-text-unexplained"></a>
+
+An identified document can hold words that are not part of the license, because a template variable accepted them or because only a URL names the license. The evidence records how many such words no rule explains, and the line and the start of the first ones. This changes no answer. `ol` cannot tell a restriction from a harmless remark, so [the reports show the words](cli.md#contract-unexplained-text).
+
+A word is license text when it belongs to 5 consecutive words of the template. The other words are judged line by line, wherever they stand, and these forms are explained:
+
+- **A title.** Every word is part of the identifier or the SPDX name, or is a common word such as `the`, `license`, `version` or `released under the terms of`. `This software is not released under the MIT License` is not a title, because `not` is none of these.
+- **A copyright notice.** It names a holder or a year. It begins with `Copyright`, `(c)`, `©` or `All rights reserved`, which only title words or `Portions` may precede, and no second sentence follows in the line.
+- **An address.** A web or mail address adds no words to a title and ends no notice.
+- **A name inside the license text.** At most 12 words without a second sentence, which share a line with the license text before or after them, as in `Neither the name of <name> nor the names of its contributors`. In the sample below, the longer passages in such places were sentences.
+
+Nothing is recorded for a document that identified no license or whose [text failed to match](#contract-spdx-license-text-declared-url), because none of it is confirmed. That differs from a recorded count of zero.
+
+In 2,863 license files from five ecosystems, 96 of the 2,360 measured files hold unexplained words. They include code under another license and dual licensing that the answer does not show, and also product names, author lists and remarks on where code comes from. Judged by their files and declared value alone, they belong to 114 of 3,354 package versions, 51 of which declare no license.
+
+A count of zero does not show that a document adds no condition:
+
+- A condition written inside a copyright line without ending a sentence, such as `Copyright (c) 2024 Example, non-commercial use only`, is read as part of the notice. One file in the sample has such a remark: `covers everything not specially attributed to others below`.
+- A condition of at most 12 words in the place of a name is read as the name.
+- The page an address leads to is not read.
+
 <a id="contract-spdx-license-text-declared-url"></a>
 
 A matcher constructed with the active license index also reads the license URLs the document itself contains, resolved by the same [`seeAlso`](#contract-spdx-license-see-also) rule a declared location uses, and subject to the same single-identifier requirement as the templates. A document that names one license by URL and no other, and does not reproduce its text, resolves that license; a document whose URL names a license its reproduced text does not resolves nothing.
@@ -353,8 +374,8 @@ This gives up answers that were right. Those 58 files were read: none adds a res
 
 The rule has these limits:
 
-- A document that holds less than half of the text, such as a notice, still resolves the license its URL names when it holds no passage of another license, and any other words in it are not seen. Of the 44 such files, `mimic-concordia` puts a package under `BUSL-1.1` and names `Apache-2.0` for a dependency, and resolves `Apache-2.0`.
-- A document that a template matches is not measured, so terms that template accepts through a variable stay invisible, as [described above](#contract-spdx-license-text-single-answer).
+- A document that holds less than half of the text, such as a notice, still resolves the license its URL names when it holds no passage of another license. Any other words in it are only [recorded](#contract-spdx-license-text-unexplained). Of the 44 such files, `mimic-concordia` puts a package under `BUSL-1.1` and names `Apache-2.0` for a dependency, and resolves `Apache-2.0`.
+- A document that a template matches is not measured, so terms that the template accepts through a variable do not change the answer, as [described above](#contract-spdx-license-text-single-answer).
 - A license the corpus has no template for is not measured.
 
 This exists because reproducing a license text and pointing at it are both declarations, and recognizing only the first made the second invisible to the ambiguity rule rather than merely unrecognized. A `LICENSE` file that carries the Apache-2.0 notice paragraph and the canonical Apache URL states its license as plainly as one that reproduces the text. The reverse case is what makes it necessary: xunit 2.4.1 ships a `license.txt` that puts the project under Apache-2.0 in notice form and then quotes MIT in full for imported code in one subdirectory. Reading templates alone found exactly one identifier there and reported the package as MIT, which is both wrong and the failure mode the single-identifier requirement exists to prevent. GitHub's own license API answers `NOASSERTION` for that file.

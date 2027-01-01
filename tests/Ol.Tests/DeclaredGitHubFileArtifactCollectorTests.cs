@@ -33,6 +33,7 @@ public sealed class DeclaredGitHubFileArtifactCollectorTests
         await Assert.That(candidate.Evidence.PackageArtifact.DeclaredPath).IsEqualTo("https://github.com/dotnet/corefx/blob/master/LICENSE.TXT");
         await Assert.That(candidate.Evidence.PackageArtifact.ContentSha256).Length().IsEqualTo(64);
         await Assert.That(candidate.Evidence.PackageArtifact.CorpusVersion).IsEqualTo("test-corpus");
+        await Assert.That(candidate.Evidence.PackageArtifact.Unexplained).IsEqualTo(UnexplainedLicenseText.None);
     }
 
     [Test]
@@ -55,6 +56,7 @@ public sealed class DeclaredGitHubFileArtifactCollectorTests
             await Assert.That(second.Summary.GitHubRequestCount).IsEqualTo(0);
             await Assert.That(second.Summary.CacheHitCount).IsEqualTo(1);
             await Assert.That(second.Components[0].License.ToString()).IsEqualTo("MIT");
+            await Assert.That(second.Components[0].GetCandidate(second.Components[0].CandidateCount - 1).Evidence.PackageArtifact!.Unexplained).IsEqualTo(UnexplainedLicenseText.None);
             await Assert.That(second.Components[0].GetCandidate(second.Components[0].CandidateCount - 1).Evidence.PackageArtifact!.ContentSha256)
                 .IsEqualTo(first.Components[0].GetCandidate(first.Components[0].CandidateCount - 1).Evidence.PackageArtifact!.ContentSha256);
         }

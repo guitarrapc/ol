@@ -158,6 +158,7 @@ internal sealed class CheckCommands
         }
 
         var unidentifiedDocuments = UnidentifiedLicenseDocuments.Select(components, policy);
+        var partlyExplainedDocuments = PartlyExplainedLicenseDocuments.Select(components, policy);
         try
         {
             using var writer = new PooledStreamBufferWriter(Console.OpenStandardOutput());
@@ -175,7 +176,8 @@ internal sealed class CheckCommands
                     ambiguityAllowedCount,
                     allowLicenses,
                     resolvedLicenseIds,
-                    unidentifiedDocuments);
+                    unidentifiedDocuments,
+                    partlyExplainedDocuments);
             }
             else
             {
@@ -193,7 +195,8 @@ internal sealed class CheckCommands
                     persisted.View,
                     persisted.DeclaresNoComponents,
                     verbose,
-                    unidentifiedDocuments);
+                    unidentifiedDocuments,
+                    partlyExplainedDocuments);
             }
         }
         catch (IOException exception)
@@ -420,7 +423,8 @@ internal static class CheckRenderer
         ScanReportViewScope view = default,
         bool declaresNoComponents = false,
         bool verbose = false,
-        ReadOnlySpan<int> unidentifiedDocuments = default)
+        ReadOnlySpan<int> unidentifiedDocuments = default,
+        ReadOnlySpan<int> partlyExplainedDocuments = default)
     {
         WriteDependencyFilter(writer, view);
         WriteExcludedInputPaths(writer, excludedInputPaths);
@@ -428,7 +432,8 @@ internal static class CheckRenderer
         WriteOptionalCount(writer, "Acknowledged by baseline: "u8, acknowledgedCount, includeZero: true);
         WriteOptionalCount(writer, "Allowed by development policy: "u8, developmentAllowedCount, includeZero: true);
         WriteOptionalCount(writer, "Allowed on every reading of ambiguous evidence: "u8, ambiguityAllowedCount, includeZero: false);
-        WriteUnidentifiedDocumentCount(writer, unidentifiedDocuments.Length, verbose);
+        WriteDocumentCount(writer, "With an unidentified license document: "u8, unidentifiedDocuments.Length, verbose);
+        WriteDocumentCount(writer, "With unexplained text in a license document: "u8, partlyExplainedDocuments.Length, verbose);
 
         // A report whose input contributed no inventory proves nothing about licenses, and every count being zero
         // is exactly what a fully allowed project looks like. Stated before the allow-list result, because the
@@ -446,7 +451,7 @@ internal static class CheckRenderer
             WriteInt32(writer, policyComponentCount);
             WriteUtf8(writer, policyComponentCount == 1 ? " component satisfies the allow-list."u8 : " components satisfy the allow-list."u8);
             WriteNewLine(writer);
-            if (verbose) UnidentifiedLicenseDocuments.WriteText(writer, inventory, components, unidentifiedDocuments);
+            if (verbose) WriteDocuments(writer, inventory, components, unidentifiedDocuments, partlyExplainedDocuments);
             return;
         }
 
@@ -577,22 +582,28 @@ internal static class CheckRenderer
             ArrayPool<ViolationRow>.Shared.Return(rows, clearArray: true);
         }
 
-        if (verbose) UnidentifiedLicenseDocuments.WriteText(writer, inventory, components, unidentifiedDocuments);
+        if (verbose) WriteDocuments(writer, inventory, components, unidentifiedDocuments, partlyExplainedDocuments);
+    }
+
+    private static void WriteDocuments(IBufferWriter<byte> writer, in DependencyInventory inventory, ReadOnlySpan<ScanComponent> components, ReadOnlySpan<int> unidentifiedDocuments, ReadOnlySpan<int> partlyExplainedDocuments)
+    {
+        UnidentifiedLicenseDocuments.WriteText(writer, inventory, components, unidentifiedDocuments);
+        PartlyExplainedLicenseDocuments.WriteText(writer, inventory, components, partlyExplainedDocuments);
     }
 
     /// <summary>
-    /// States how many components ship a license document Ol read and could not identify.
+    /// States how many components ship a license document that Ol could not identify, or could not explain completely.
     /// </summary>
     /// <remarks>
     /// A count rather than the rows, because a gate runs on every change and the list was 8 to 23
     /// components long in the three npm trees it was measured on. It changes neither the violations nor
     /// the exit code.
     /// </remarks>
-    private static void WriteUnidentifiedDocumentCount(IBufferWriter<byte> writer, int count, bool verbose)
+    private static void WriteDocumentCount(IBufferWriter<byte> writer, ReadOnlySpan<byte> label, int count, bool verbose)
     {
         if (count == 0) return;
 
-        WriteUtf8(writer, "With an unidentified license document: "u8);
+        WriteUtf8(writer, label);
         WriteInt32(writer, count);
         WriteUtf8(writer, count == 1 ? " component."u8 : " components."u8);
         if (!verbose) WriteUtf8(writer, " List with --verbose."u8);
@@ -638,7 +649,8 @@ internal static class CheckRenderer
         int ambiguityAllowedCount = 0,
         string allowLicenses = "",
         string resolvedLicenseIds = "",
-        ReadOnlySpan<int> unidentifiedDocuments = default)
+        ReadOnlySpan<int> unidentifiedDocuments = default,
+        ReadOnlySpan<int> partlyExplainedDocuments = default)
     {
         var components = report.Components;
         var summary = ScanSummary.Create(components);
@@ -671,6 +683,11 @@ internal static class CheckRenderer
         if (!unidentifiedDocuments.IsEmpty)
         {
             WriteMarkdownCountTextRow(writer, "With an unidentified license document"u8, unidentifiedDocuments.Length);
+        }
+
+        if (!partlyExplainedDocuments.IsEmpty)
+        {
+            WriteMarkdownCountTextRow(writer, "With unexplained text in a license document"u8, partlyExplainedDocuments.Length);
         }
 
         if (report.DeclaresNoComponents)
@@ -754,6 +771,7 @@ internal static class CheckRenderer
         WriteNewLine(writer);
         WriteMarkdownLicenseCounts(writer, components);
         UnidentifiedLicenseDocuments.WriteMarkdown(writer, report.Inventory, components, unidentifiedDocuments, collapsed: true);
+        PartlyExplainedLicenseDocuments.WriteMarkdown(writer, report.Inventory, components, partlyExplainedDocuments, collapsed: true);
 
         WriteNewLine(writer);
         WriteMarkdownCoverage(writer, summary, components);

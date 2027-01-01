@@ -178,10 +178,10 @@ internal static class PackageArtifactDocumentCollector
             var artifact = components[componentIndex].Purl.IsEmpty
                 ? components[componentIndex].SourceId.ToString()
                 : components[componentIndex].Purl.ToString();
-            matched = matcher.TryIdentify(SkipUtf8Bom(bytes), out var licenseId, out var matchKind);
+            matched = matcher.TryIdentify(SkipUtf8Bom(bytes), out var licenseId, out var matchKind, out var unexplained);
             var evidence = new LicenseEvidence(
                 LicenseEvidenceKind.PackageArtifact,
-                PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, matched ? matchKind.ToMatcherId() : "spdx-template", declaredPath));
+                PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, matched ? matchKind.ToMatcherId() : "spdx-template", declaredPath, unexplained));
             LicenseCandidate candidate;
             if (matched)
             {

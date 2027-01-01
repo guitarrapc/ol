@@ -1,6 +1,7 @@
 ﻿using System.Text;
 
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Runtime.InteropServices;
 
@@ -73,6 +74,7 @@ public sealed class SpdxLicenseTextMatcher
     private readonly int maximumTextBytes;
     private readonly SpdxLicenseIndex? licenseIndex;
     private readonly bool strict;
+    private readonly ConcurrentDictionary<string, HashSet<string>> titles = new(StringComparer.Ordinal);
     private ulong[]? passages;
     private Func<ulong[]>? readPassages;
 
@@ -222,7 +224,22 @@ public sealed class SpdxLicenseTextMatcher
     /// <param name="kind">The evidence that produced <paramref name="licenseIds"/>, for provenance.</param>
     /// <returns><see langword="true" /> when the document names one license, one shared text, or the license of a text that failed to match.</returns>
     public bool TryIdentify(ReadOnlySpan<byte> licenseTextUtf8, out string licenseIds, out SpdxLicenseTextMatchKind kind)
+        => TryIdentify(licenseTextUtf8, explain: false, out licenseIds, out kind, out _);
+
+    /// <summary>Identifies a document as <see cref="TryIdentify(ReadOnlySpan{byte}, out string, out SpdxLicenseTextMatchKind)"/> does, and measures what remains unexplained in it.</summary>
+    /// <param name="licenseTextUtf8">The UTF-8 license document.</param>
+    /// <param name="licenseIds">The resolved identifiers.</param>
+    /// <param name="kind">The evidence that produced <paramref name="licenseIds"/>, for provenance.</param>
+    /// <param name="unexplained">
+    /// The words that neither the license text nor a stated rule explains, or <see langword="null"/> when nothing was
+    /// identified or the text failed to match, because then the whole document is unconfirmed.
+    /// </param>
+    public bool TryIdentify(ReadOnlySpan<byte> licenseTextUtf8, out string licenseIds, out SpdxLicenseTextMatchKind kind, out UnexplainedLicenseText? unexplained)
+        => TryIdentify(licenseTextUtf8, explain: true, out licenseIds, out kind, out unexplained);
+
+    private bool TryIdentify(ReadOnlySpan<byte> licenseTextUtf8, bool explain, out string licenseIds, out SpdxLicenseTextMatchKind kind, out UnexplainedLicenseText? unexplained)
     {
+        unexplained = null;
         licenseIds = string.Empty;
         kind = SpdxLicenseTextMatchKind.None;
         if (licenseTextUtf8.IsEmpty || licenseTextUtf8.Length > maximumTextBytes)
@@ -245,14 +262,14 @@ public sealed class SpdxLicenseTextMatcher
         {
             Span<char> characters = stackalloc char[characterCount];
             StrictUtf8.GetChars(licenseTextUtf8, characters);
-            return TryMatchCharacters(characters, out licenseIds, out kind);
+            return TryMatchCharacters(characters, explain, out licenseIds, out kind, out unexplained);
         }
 
         var rented = System.Buffers.ArrayPool<char>.Shared.Rent(characterCount);
         try
         {
             var written = StrictUtf8.GetChars(licenseTextUtf8, rented);
-            return TryMatchCharacters(rented.AsSpan(0, written), out licenseIds, out kind);
+            return TryMatchCharacters(rented.AsSpan(0, written), explain, out licenseIds, out kind, out unexplained);
         }
         finally
         {
@@ -260,16 +277,18 @@ public sealed class SpdxLicenseTextMatcher
         }
     }
 
-    private bool TryMatchCharacters(ReadOnlySpan<char> text, out string licenseId, out SpdxLicenseTextMatchKind kind)
+    private bool TryMatchCharacters(ReadOnlySpan<char> text, bool explain, out string licenseId, out SpdxLicenseTextMatchKind kind, out UnexplainedLicenseText? unexplained)
     {
+        unexplained = null;
         licenseId = string.Empty;
         kind = SpdxLicenseTextMatchKind.None;
-        if (TryMatchTemplatesAndUrls(text, ref licenseId, ref kind)) return true;
+        if (TryMatchTemplatesAndUrls(text, explain, ref licenseId, ref kind, ref unexplained)) return true;
+        unexplained = null;
         licenseId = string.Empty;
         return false;
     }
 
-    private bool TryMatchTemplatesAndUrls(ReadOnlySpan<char> text, ref string licenseId, ref SpdxLicenseTextMatchKind kind)
+    private bool TryMatchTemplatesAndUrls(ReadOnlySpan<char> text, bool explain, ref string licenseId, ref SpdxLicenseTextMatchKind kind, ref UnexplainedLicenseText? unexplained)
     {
         var visited = ArrayPool<bool>.Shared.Rent(patterns.Length);
         visited.AsSpan(0, patterns.Length).Clear();
@@ -320,6 +339,8 @@ public sealed class SpdxLicenseTextMatcher
             if (best >= 0)
             {
                 if (!IsOneText(best, tied) || HoldsAnotherLicenseText(best, tied, visited, foldedText) || HoldsAnotherLicensePassage(GetOwnRuns(best), foldedText, words)) return false;
+                // Measured first, because a strict match folds the text again.
+                if (explain) unexplained = Explain(best, patterns[best].LicenseId, text, foldedText, words);
                 if (tied is not null || patterns[best].GetGrants(patterns).Length != 0) return TryListShared(best, tied, text, foldedText, ref licenseId, ref kind);
                 licenseId = patterns[best].LicenseId;
             }
@@ -345,6 +366,7 @@ public sealed class SpdxLicenseTextMatcher
             var own = GetOwnRuns(FindPattern(licenseId));
             if (HoldsAnotherLicensePassage(own, foldedText, words)) return false;
             kind = SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own) ? SpdxLicenseTextMatchKind.FailedText : SpdxLicenseTextMatchKind.DeclaredUrl;
+            if (explain && kind == SpdxLicenseTextMatchKind.DeclaredUrl) unexplained = Explain(FindPattern(licenseId), licenseId, text, foldedText, words);
             return true;
         }
         finally
@@ -353,6 +375,14 @@ public sealed class SpdxLicenseTextMatcher
             ArrayPool<char>.Shared.Return(rentedText);
             ArrayPool<bool>.Shared.Return(visited);
         }
+    }
+
+    /// <summary>Measures the words of a document that the text of a license and the stated rules do not explain.</summary>
+    private UnexplainedLicenseText Explain(int patternIndex, string licenseId, ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> words)
+    {
+        // SPDX gives the name of a deprecated identifier such as GPL-2.0 to GPL-2.0-only as well, and the index keeps the latter.
+        var title = titles.GetOrAdd(licenseId, static (id, index) => SpdxLicenseTextRemainder.CreateTitle(id, index?.FindName(id) ?? index?.FindName(id + "-only") ?? string.Empty), licenseIndex);
+        return SpdxLicenseTextRemainder.Measure(text, foldedText, words, GetOwnRuns(patternIndex), title);
     }
 
     /// <summary>Lists the licenses that share the document's text.</summary>

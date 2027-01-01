@@ -1,0 +1,278 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Ol.Core;
+using Ol.Core.Licensing;
+using Ol.Core.PackageManagers;
+using Ol.Core.Reporting;
+using Ol.Core.Spdx;
+
+namespace Ol.Tests;
+
+/// <summary>Covers the text of an identified license document that neither the license nor a stated rule explains.</summary>
+/// <remarks>
+/// The MIT template accepts any text before the license, so a document that prohibits commercial use there resolves
+/// MIT. Ol cannot tell such a sentence from a harmless one. It records that the sentence is there and shows it,
+/// and the license, the status and the result of a policy stay as they are.
+/// </remarks>
+public sealed class UnexplainedLicenseTextTests
+{
+    private const string Heading = "License documents with unexplained text";
+    private const string Restriction = "Commercial use is prohibited.";
+    private const string Notice = "Copyright (c) 2024 Jane Doe";
+
+    private const string Grant = """
+        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+        """;
+
+    private static readonly SpdxData Spdx = SpdxData.Load(null);
+
+    [Test]
+    // Where a template accepts any text, a sentence is found before the notice, after it and in the same line.
+    [Arguments($"{Restriction}\n\nMIT License\n\n{Notice}", 4, 1, Restriction)]
+    [Arguments($"MIT License\n\n{Notice}\n\n{Restriction}", 4, 5, Restriction)]
+    [Arguments($"MIT License\n\n{Notice}. {Restriction}", 9, 3, $"{Notice}. {Restriction}")]
+    [Arguments($"MIT License\r\n\r\n{Notice}\r\n\r\n{Restriction}", 4, 5, Restriction)]
+    // A remark that only looks like a title or a notice.
+    [Arguments("This software is not released under the MIT License", 9, 1, "This software is not released under the MIT License")]
+    [Arguments("Example Library\n\nMIT License", 2, 1, "Example Library")]
+    [Arguments($"Except for the logo, {Notice}", 9, 1, $"Except for the logo, {Notice}")]
+    // Neither a sentence about copyright nor the third item of a list is a notice.
+    [Arguments("Copyright notices must be shown in every advertisement", 8, 1, "Copyright notices must be shown in every advertisement")]
+    [Arguments("(c) Commercial use is prohibited", 5, 1, "(c) Commercial use is prohibited")]
+    // The first place is shown, and every word is counted.
+    [Arguments($"Example Library\n\n{Notice}\n\n{Restriction}", 6, 1, "Example Library")]
+    public async Task TryIdentify_TextThatNoRuleExplains_IsMeasured(string head, int words, int line, string text)
+    {
+        await Assert.That(Identify($"{head}\n\n{Grant}")).IsEqualTo(new UnexplainedLicenseText(words, line, text));
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments($"MIT License\n\n{Notice}")]
+    [Arguments($"The MIT License (MIT)\n=====================\n\n{Notice}")]
+    [Arguments($"Released under the terms of the MIT license.\nhttps://opensource.org/licenses/MIT\n\n{Notice}")]
+    [Arguments($"{Notice} <jane@example.com> (https://example.com/?a=b)")]
+    [Arguments("Copyright (c) 2015-2024 Example, Inc. and its affiliates. All rights reserved.")]
+    [Arguments("Copyright (c) 2015 J. R. Doe, Example Inc., Example GmbH & Co. KG")]
+    [Arguments("Copyright The Example Authors\nCopyright by Jane Doe\nCopyright 2020 jane doe\n(c) 2024 Jane Doe\n© Jane Doe")]
+    [Arguments($"{Notice}\nCopyright © 2020 John Doe\nPortions Copyright 2019 Example Ltd.\nAll rights reserved.")]
+    public async Task TryIdentify_TitleNoticeAndAddress_AreExplained(string head)
+    {
+        await Assert.That(Identify($"{head}\n\n{Grant}")).IsEqualTo(UnexplainedLicenseText.None);
+    }
+
+    [Test]
+    [Arguments("Neither the name of Example Research Institute nor the names of its", 0)]
+    // More words than a name has, or a second sentence, are not read as one.
+    [Arguments("Neither the name of Example, whose products and services nobody may use, sell or offer for any commercial purpose, nor the names of its", 15)]
+    public async Task TryIdentify_WordsInsideTheLicenseText_AreExplainedOnlyAsAName(string clause, int words)
+    {
+        var template = SpdxLicenseTextMatcherTests.ReadBundledTemplates().Single(template => template.LicenseId == "BSD-3-Clause").Template;
+        var text = SpdxLicenseTextMatcherTests.RenderTemplate(template, keepOptional: true, static () => false);
+        const string Original = "Neither the name of the copyright holder nor the names of its";
+        await Assert.That(text).Contains(Original);
+
+        await Assert.That(Identify(text.Replace(Original, clause))!.Value.WordCount).IsEqualTo(words);
+    }
+
+    [Test]
+    // The excerpt is shown in a terminal and in a table, so it is one line without control or format characters.
+    [Arguments("Do\u001b[31m not\t\t use\u202e  this", "Do [31m not use this")]
+    [Arguments("é 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 é 😀 tail", "é 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 é...")]
+    public async Task TryIdentify_Excerpt_IsOneShortPrintableLine(string head, string text)
+    {
+        await Assert.That(Identify($"{head}\n\n{Grant}")!.Value.Text).IsEqualTo(text);
+    }
+
+    [Test]
+    public async Task TryIdentify_ReferenceAlone_MeasuresTheWholeNotice()
+    {
+        await Assert.That(Identify("Licensed under the Apache License, Version 2.0\nhttp://www.apache.org/licenses/LICENSE-2.0")).IsEqualTo(UnexplainedLicenseText.None);
+        await Assert.That(Identify($"{Restriction}\nhttp://www.apache.org/licenses/LICENSE-2.0")).IsEqualTo(new UnexplainedLicenseText(4, 1, Restriction));
+    }
+
+    [Test]
+    public async Task TryIdentify_AddressOfAlmostTheLargestDocument_IsReadOnce()
+    {
+        var address = "https://example.com/" + string.Concat(Enumerable.Repeat("a-", 500_000));
+
+        await Assert.That(Identify($"http://www.apache.org/licenses/LICENSE-2.0\n{address}\n{Restriction}")).IsEqualTo(new UnexplainedLicenseText(4, 3, Restriction));
+    }
+
+    [Test]
+    public async Task TryIdentify_DocumentWithoutAnIdentifiedLicense_IsNotMeasured()
+    {
+        await Assert.That(Identify("All terms are in the agreement.")).IsNull();
+        // The text of the license failed to match, so no part of it is confirmed.
+        await Assert.That(Identify($"{Grant}\n\n{Restriction}")).IsNull();
+    }
+
+    [Test]
+    [Arguments("", LicenseStatus.Matched)]
+    [Arguments("MIT", LicenseStatus.Matched)]
+    [Arguments("ISC", LicenseStatus.Conflict)]
+    public async Task Collect_UnexplainedText_ChangesNoStatus(string declared, LicenseStatus status)
+    {
+        var plain = Collect(declared, $"{Notice}\n\n{Grant}");
+        var added = Collect(declared, $"{Notice}\n\n{Restriction}\n\n{Grant}");
+
+        await Assert.That(added.Status).IsEqualTo(status);
+        await Assert.That(plain.Status).IsEqualTo(status);
+        await Assert.That(added.License.ToString()).IsEqualTo(plain.License.ToString());
+        await Assert.That(Document(plain).Unexplained).IsEqualTo(UnexplainedLicenseText.None);
+        await Assert.That(Document(added).Unexplained).IsEqualTo(new UnexplainedLicenseText(4, 3, Restriction));
+    }
+
+    [Test]
+    public async Task ScanAndCheck_UnexplainedText_IsRecordedAndShownWithoutChangingTheResult()
+    {
+        var directory = Directory.CreateTempSubdirectory("ol-unexplained-").FullName;
+        try
+        {
+            var packages = new JsonObject { [""] = new JsonObject { ["name"] = "app", ["version"] = "1.0.0", ["dependencies"] = new JsonObject { ["ol-test-added"] = "1.0.0", ["ol-test-plain"] = "1.0.0", ["ol-test-none"] = "1.0.0" } } };
+            Install("ol-test-added", $"<b>|No use</b>\n\n{Notice}\n\n{Restriction}\n\n{Grant}");
+            Install("ol-test-plain", $"{Notice}\n\n{Grant}");
+            Install("ol-test-none", "All terms are in the agreement.");
+            var input = Path.Combine(directory, "package-lock.json");
+            File.WriteAllText(input, new JsonObject { ["name"] = "app", ["version"] = "1.0.0", ["lockfileVersion"] = 3, ["packages"] = packages }.ToJsonString());
+
+            var text = await ScanAsync("text");
+            var markdown = await ScanAsync("markdown");
+            var json = await ScanAsync("json");
+            var report = Path.Combine(directory, "report.json");
+            File.WriteAllText(report, json.Stdout);
+            var check = await RunOlAsync("check", "--report", report, "--allow-licenses", "MIT");
+            var verbose = await RunOlAsync("check", "--report", report, "--allow-licenses", "MIT", "--verbose");
+            var review = await RunOlAsync("check", "--report", report, "--allow-licenses", "MIT", "--format", "markdown");
+            var excluded = await RunOlAsync("check", "--report", report, "--allow-licenses", "MIT", "--verbose", "--exclude-packages", "pkg:npm/ol-test-added");
+
+            await Assert.That(text.ExitCode).IsEqualTo(0).Because(text.Stderr);
+            const string Row = "ol-test-added|1.0.0|MIT|LICENSE:1|8|<b>|No use</b>|-";
+            await Assert.That(Rows(text.Stdout)).IsEquivalentTo(["NAME|VERSION|LICENSE|DOCUMENT|WORDS|TEXT|PATH", Row]);
+            await Assert.That(Section(markdown.Stdout)).Contains("| ol-test-added | 1.0.0 | MIT | LICENSE:1 | 8 | &lt;b&gt;\\|No use&lt;/b&gt; | - |");
+
+            var unexplained = JsonNode.Parse(json.Stdout)!["components"]!.AsArray().ToDictionary(
+                component => component!["name"]!.GetValue<string>(),
+                component => component!["licenseCandidates"]!.AsArray().Select(candidate => candidate!["evidence"]!["unexplained"]).FirstOrDefault(value => value is not null)?.ToJsonString());
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(unexplained["ol-test-added"]!), new JsonObject { ["wordCount"] = 8, ["line"] = 1, ["text"] = "<b>|No use</b>" })).IsTrue();
+            // Looking and finding nothing is recorded, and differs from a document that was not measured.
+            await Assert.That(unexplained["ol-test-plain"]).IsEqualTo("""{"wordCount":0}""");
+            await Assert.That(unexplained["ol-test-none"]).IsNull();
+
+            await Assert.That(check.ExitCode).IsEqualTo(0).Because(check.Stdout + check.Stderr);
+            await Assert.That(check.Stdout).Contains("With unexplained text in a license document: 1 component. List with --verbose.");
+            await Assert.That(check.Stdout).DoesNotContain(Heading);
+            await Assert.That(verbose.ExitCode).IsEqualTo(0);
+            await Assert.That(Rows(verbose.Stdout)).Contains(Row);
+            await Assert.That(review.ExitCode).IsEqualTo(0);
+            await Assert.That(review.Stdout).Contains("| With unexplained text in a license document | 1 |");
+            await Assert.That(Section(review.Stdout)).Contains("<summary>Show components (1)</summary>");
+            await Assert.That(excluded.Stdout).DoesNotContain("unexplained text");
+
+            void Install(string name, string document)
+            {
+                packages["node_modules/" + name] = new JsonObject { ["version"] = "1.0.0", ["resolved"] = $"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz", ["license"] = "MIT" };
+                File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(directory, "node_modules", name)).FullName, "LICENSE"), document);
+            }
+
+            Task<(int ExitCode, string Stdout, string Stderr)> ScanAsync(string format)
+                => RunOlAsync("scan", "--input", input, "--skip-evidence-packages", "pkg:npm/", "--cache-dir", Path.Combine(directory, "cache"), "--format", format, "--quiet");
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Test]
+    // A count that cannot be read is not a count of zero.
+    [Arguments("""{"wordCount":4,"line":3,"text":"No use."}""", 4)]
+    [Arguments("""{"wordCount":0}""", 0)]
+    [Arguments("""{"wordCount":-1,"line":3}""", null)]
+    [Arguments("""{"wordCount":"4","later":[1]}""", null)]
+    [Arguments("""{"line":3}""", null)]
+    [Arguments("null", null)]
+    [Arguments("[4]", null)]
+    public async Task ReadReport_UnexplainedText_KeepsAnUnreadableValueApartFromNone(string value, int? words)
+    {
+        var component = Collect("MIT", $"{Notice}\n\n{Restriction}\n\n{Grant}");
+        var inventory = new DependencyInventory(new ScanInputDescriptor(ScanInputKind.PackageManager, ScanInputFormat.NpmPackageLock, "test", string.Empty, default), [], [component], [], []);
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            ReportRenderer.WriteJson(writer, inventory, new[] { component }, Spdx, default, default, default, default, default);
+        }
+
+        var report = JsonNode.Parse(buffer.WrittenSpan)!;
+        var evidence = report["components"]![0]!["licenseCandidates"]!.AsArray().Select(candidate => candidate!["evidence"]!).Single(evidence => evidence["path"] is not null);
+        evidence["unexplained"] = JsonNode.Parse(value);
+
+        await Assert.That(ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out var read, out var error)).IsTrue().Because(error);
+        var document = Document(read.Components[0]);
+        await Assert.That(document.Path).IsEqualTo("LICENSE");
+        await Assert.That(document.Unexplained?.WordCount).IsEqualTo(words);
+    }
+
+    private static UnexplainedLicenseText? Identify(string document)
+    {
+        var bytes = Encoding.UTF8.GetBytes(document);
+        var identified = Spdx.Matcher.TryIdentify(bytes, out var id, out var kind, out var unexplained);
+        // Measuring does not change the answer.
+        if (Spdx.Matcher.TryIdentify(bytes, out var plainId, out var plainKind) != identified || plainId != id || plainKind != kind)
+        {
+            throw new InvalidOperationException($"'{id}' ({kind}) was identified as '{plainId}' ({plainKind}) without measuring.");
+        }
+
+        return unexplained;
+    }
+
+    private static ScanComponent Collect(string declared, string document)
+    {
+        var directory = Directory.CreateTempSubdirectory("ol-unexplained-");
+        try
+        {
+            File.WriteAllText(Path.Combine(directory.FullName, "LICENSE"), document);
+            var component = new ScanComponent(Utf8Slice.FromString("example"), Utf8Slice.FromString("1.0.0"), default, "npm", DependencyType.Direct, LicenseStatus.Unknown, Utf8Slice.FromString("pkg:npm/example@1.0.0"), default, default, [], LicenseCandidateWarnings.None);
+            if (declared.Length != 0)
+            {
+                component = LicenseReconciler.AddCandidate(component, LicenseCandidateFactory.Create(
+                    LicenseCandidateSource.PackageRegistry, LicenseCandidateKind.License, Utf8Slice.FromString(declared), Spdx.Index, new LicenseEvidence(LicenseEvidenceKind.PackageRegistry)));
+            }
+
+            ScanComponent[] components = [component];
+            PackageArtifactDocumentCollector.CollectConventional(directory.FullName, components, 0, Spdx.Matcher, Spdx.Index);
+            return components[0];
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static PackageArtifactEvidence Document(ScanComponent component)
+        => Enumerable.Range(0, component.CandidateCount).Select(component.GetCandidate).Single(candidate => candidate.Evidence.PackageArtifact is not null).Evidence.PackageArtifact!;
+
+    private static string Section(string output) => output[output.IndexOf(Heading, StringComparison.Ordinal)..];
+
+    private static string[] Rows(string output)
+        => [.. Section(output).Split('\n').Skip(2).Where(line => line.Length != 0 && !line.StartsWith('-')).Select(line => string.Join('|', line.Split("  ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))];
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunOlAsync(params string[] args)
+    {
+        var startInfo = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true };
+        startInfo.ArgumentList.Add(CliTestAssembly.ResolveOlDllPath(AppContext.BaseDirectory));
+        foreach (var arg in args) startInfo.ArgumentList.Add(arg);
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start ol CLI.");
+        var stderr = process.StandardError.ReadToEndAsync();
+        var stdout = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, stdout, await stderr);
+    }
+}

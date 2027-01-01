@@ -80,7 +80,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 ## Expected Results
 
-**Declared** is the value the package supplies: an independent declaration, or a reference to a document. **Today** is the current result for a synthetic npm package without registry or GitHub evidence. **Bold** marks a gap. "Reported" means reported as unconfirmed. `LicenseDocumentExpectationTests` records both for a package that declares nothing and ships one of twelve real documents that a template accepts.
+**Declared** is the value the package supplies: an independent declaration, or a reference to a document. **Today** is the current result for a synthetic npm package without registry or GitHub evidence. **Bold** marks a gap. "Reported" means reported as unconfirmed. `LicenseDocumentExpectationTests` records both, and the number of unexplained words, for a package that declares nothing and ships one of twelve real documents that a template accepts.
 
 ### Documents
 
@@ -90,13 +90,13 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 |---|---|---|---|
 | MIT text | none | `matched` `MIT` | as expected |
 | MIT text, then a copyright notice | none | `matched` `MIT`, once a rule accepts it there | **`unknown`** |
-| MIT text, unknown sentence before | none | MIT detected, not `matched` | **`matched` `MIT`** |
+| MIT text, unknown sentence before | none | MIT detected, not `matched` | **`matched` `MIT`**, reported |
 | MIT text, unknown sentence inside or after | none | Not `matched`. MIT detected when the sentence is after | `unknown`, **MIT not reported** |
-| MIT text, unknown sentence before | `MIT` | `matched` `MIT`, reported | `matched` `MIT`, **not reported** |
+| MIT text, unknown sentence before | `MIT` | `matched` `MIT`, reported | as expected |
 | MIT text, unknown sentence inside or after | `MIT` | `matched` `MIT`, reported | `matched` `MIT`, reported as an unidentified document |
-| MIT text, unknown sentence before | `SEE LICENSE IN LICENSE` | Not `matched` | **`matched` `MIT`** |
-| Two files, each the MIT text with another unknown sentence before | none | Not `matched` | **`matched` `MIT`** |
-| The same two files | `MIT` | `matched` `MIT`, both reported | `matched` `MIT`, **neither reported** |
+| MIT text, unknown sentence before | `SEE LICENSE IN LICENSE` | Not `matched` | **`matched` `MIT`**, reported |
+| Two files, each the MIT text with another unknown sentence before | none | Not `matched` | **`matched` `MIT`**, both reported |
+| The same two files | `MIT` | `matched` `MIT`, both reported | as expected |
 | MIT text, recognized Commons Clause | `MIT` or none | Not `matched` | **Not recognized, so as an unknown sentence** |
 | MIT text, then BSD-3-Clause text | none | Both detected, not `matched` | `unknown`, **neither reported** |
 | BSD-3-Clause text | `MIT` | `conflict` | as expected |
@@ -118,7 +118,7 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 | The same changed text | `Apache-2.0` | `matched` `Apache-2.0`, reported | `matched` `Apache-2.0`, reported as an unidentified document |
 | The same changed text | `MIT` | `conflict` | as expected |
 | The same changed text, and a second file with the GPL-3.0 text | none | `conflict` | as expected |
-| "NOT licensed under the Apache License", with its URL | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
+| "NOT licensed under the Apache License", with its URL | none | Reference detected, not `matched` | **`matched` `Apache-2.0`**, reported |
 | Only the Apache-2.0 URL | none | Reference detected, not `matched` | **`matched` `Apache-2.0`** |
 | Only the Apache-2.0 URL | `MIT` | [Open](#open-questions) | `conflict` |
 
@@ -126,27 +126,28 @@ Exit code `0` does not show that uncollected evidence does not exist, and it is 
 
 | Report | Policy | Expected | Today |
 |---|---|---|---|
-| `matched` `MIT` with an unconfirmed item | Allows `MIT` | Pass, reported | Pass, **only unidentified documents reported** |
+| `matched` `MIT` with an unconfirmed item | Allows `MIT` | Pass, reported | Pass, reported except for licenses in an unidentified document and uncollected documents |
 | `matched` `MIT` with an unconfirmed item | Allows `MIT`, requires items to be resolved | Not a pass | **No such policy** |
 | `matched` `MIT`, from a version that did not look for unexplained parts | Allows `MIT`, requires items to be resolved | Not a pass | **No such policy** |
 | Declared `MIT`, before and after contradicting Apache-2.0 evidence | Allows `Apache-2.0` | Fails both times | as expected |
 
 ## Conformance
 
-Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. Neither changes the result. A document that [reproduces most of a license text and names it by URL](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. One without such a URL is only unidentified. Exit code `0` does not yet mean that Ol explained the license documents.
+Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. [Unexplained text](spdx.md#contract-spdx-license-text-unexplained) in an identified document is recorded, [listed](cli.md#contract-unexplained-text) and counted in the same way. None of this changes the result. A document that [reproduces most of a license text and names it by URL](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. One without such a URL is only unidentified. Exit code `0` does not yet mean that Ol explained the license documents.
 
 | Gap | Current behavior |
 |---|---|
 | A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves with any other words in it, except a [passage of another license](spdx.md#contract-spdx-license-text-single-answer) |
-| Text accepted by a template variable counts as explained | Terms before the MIT text are invisible |
-| Unexplained parts, and licenses in a document that has them, are not recorded | The whole document is either identified or unidentified |
+| Unexplained text does not prevent `matched` | Terms before the MIT text are reported, and the document still resolves `MIT` alone. In the sample below, 51 of 1,254 package versions without a declaration ship such a document |
+| Some conditions count as explained | One inside a [copyright line or in the place of a name](spdx.md#contract-spdx-license-text-unexplained) is not reported |
+| Licenses in an unidentified document are not recorded | The MIT text with a sentence after it is an unidentified document, and the report does not name MIT |
 | Known additional terms are not recognized | They are ordinary text |
-| No policy requires unconfirmed items to be resolved | `check` prints how many components have an unidentified document |
+| No policy requires unconfirmed items to be resolved | `check` prints how many components have an unidentified document or unexplained text |
 
 Two things to know before closing them:
 
 - **Closing the URL gap costs answers.** The remaining part is notices and bare references. In a sample of 2,863 license files from five ecosystems, 44 files are resolved this way, and 11 package versions without a declaration depend on them. The decision on [short notices](#open-questions) comes first. Changed texts came before, and [cost](spdx.md#contract-spdx-license-text-declared-url) 42 such package versions their answer.
-- **Record unexplained parts before adding a policy on them.** Otherwise the policy passes a restriction that Ol did not see. An option for unidentified documents alone could come earlier if its name and contract say so.
+- **A policy on unexplained parts needs the record, not its absence.** A report that lacks the field was not measured and must not pass as having none.
 
 ## Open Questions
 

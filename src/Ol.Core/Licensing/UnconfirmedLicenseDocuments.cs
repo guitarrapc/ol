@@ -86,6 +86,8 @@ public static class UnconfirmedLicenseDocuments
 
     private static UnconfirmedDocumentKind Classify(in ScanComponent component, in LicenseCandidate candidate, ReadLicenseDocuments documents)
     {
+        // Every claim Ol writes names its source. Without one, nothing says what the claim was about or where it came from.
+        if (candidate.Source == LicenseCandidateSource.None) return UnconfirmedDocumentKind.NotMeasured;
         if (IsReadDocument(candidate))
         {
             if (candidate.Evidence.PackageArtifact is not { Path.Length: > 0 } document) return UnconfirmedDocumentKind.NotMeasured;
@@ -98,15 +100,14 @@ public static class UnconfirmedLicenseDocuments
             };
         }
 
-        // Every claim Ol writes names its source. Without one, nothing says that it was not about a document.
-        if (candidate.Source == LicenseCandidateSource.None) return UnconfirmedDocumentKind.NotMeasured;
         if (candidate.Evidence.DeclaredReference is not { } declared || documents.Contains(component, declared)) return UnconfirmedDocumentKind.None;
         return declared.Kind switch
         {
             DeclaredLicenseReferenceKind.ArtifactPath => UnconfirmedDocumentKind.FileNotCollected,
             DeclaredLicenseReferenceKind.InlineText => UnconfirmedDocumentKind.TextNotCollected,
             // A URL beside a license the same claim states, or one that SPDX lists for a license, is not a document to read.
-            DeclaredLicenseReferenceKind.Location when candidate.Normalized.IsEmpty => UnconfirmedDocumentKind.LocationNotCollected,
+            // Words that Ol cannot read as a license do not state one, so they leave the URL as the place to look.
+            DeclaredLicenseReferenceKind.Location when candidate.Status != LicenseStatus.Matched => UnconfirmedDocumentKind.LocationNotCollected,
             _ => UnconfirmedDocumentKind.None,
         };
     }

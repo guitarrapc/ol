@@ -251,13 +251,15 @@ public sealed class LicenseAllowPolicy
     /// <summary>Determines whether a baseline may acknowledge the unconfirmed license documents of a component.</summary>
     /// <remarks>
     /// Only once the license itself is acceptable, so a rejected license is reported as that and not as a document
-    /// to review. A document that was not measured is excluded because scanning again answers the question, and one
-    /// without its content hash because a later change to it would go unnoticed.
+    /// to review. <paramref name="usage"/> decides whether the development allow-list applies, as it does when the
+    /// component is evaluated. A document that was not measured is excluded because scanning again answers the
+    /// question, and one the scan did not read or that has no content hash because nobody saw what it says and a
+    /// later change to it would go unnoticed.
     /// </remarks>
-    public bool CanAcknowledgeDocuments(in ScanComponent component)
+    public bool CanAcknowledgeDocuments(in ScanComponent component, DependencyUsage usage = DependencyUsage.Unknown)
     {
         if (!RequiresConfirmedDocuments || !IsInScope(component)) return false;
-        return AreAcknowledgeable(component, UnconfirmedLicenseDocuments.Find(component)) && (IsLicenseAcceptable(component) || CanAcknowledge(component));
+        return AreAcknowledgeable(component, UnconfirmedLicenseDocuments.Find(component)) && (IsLicenseAcceptable(component, usage) || CanAcknowledge(component));
     }
 
     private static bool AreAcknowledgeable(in ScanComponent component, ReadOnlySpan<UnconfirmedLicenseDocument> documents)
@@ -265,17 +267,17 @@ public sealed class LicenseAllowPolicy
         foreach (var document in documents)
         {
             if (document.Kind == UnconfirmedDocumentKind.NotMeasured) return false;
-            if (component.GetCandidate(document.CandidateIndex).Evidence.PackageArtifact is { ContentSha256.Length: 0 }) return false;
+            if (component.GetCandidate(document.CandidateIndex).Evidence.PackageArtifact is not { ContentSha256.Length: > 0 }) return false;
         }
 
         return !documents.IsEmpty;
     }
 
-    /// <summary>Reports whether either allow-list admits the license. Which one applies is decided where the usage is known.</summary>
-    private bool IsLicenseAcceptable(in ScanComponent component)
+    /// <summary>Reports whether the allow-list that applies to this usage admits the license.</summary>
+    private bool IsLicenseAcceptable(in ScanComponent component, DependencyUsage usage)
         => component.Status switch
         {
-            LicenseStatus.Matched => SpdxExpression.TryEvaluatePolicy(component.License.Span, spdxLicenseIndex, developmentUnionLicenses ?? allowedLicenses, out var allowed) && allowed,
+            LicenseStatus.Matched => SpdxExpression.TryEvaluatePolicy(component.License.Span, spdxLicenseIndex, usage == DependencyUsage.Development && developmentUnionLicenses is not null ? developmentUnionLicenses : allowedLicenses, out var allowed) && allowed,
             LicenseStatus.Ambiguous => IsAllowedOnEveryReading(component),
             _ => false,
         };

@@ -1,4 +1,4 @@
-using System.Buffers;
+﻿using System.Buffers;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -45,11 +45,56 @@ public sealed class UnconfirmedLicenseDocumentTests
     // A URL alone names a document. Beside a license in the same claim, or as a URL that SPDX lists, it does not.
     [Arguments(DeclaredLicenseReferenceKind.Location, "", "https://example.com/terms", true)]
     [Arguments(DeclaredLicenseReferenceKind.Location, "MIT", "https://example.com/terms", false)]
+    // Words beside the URL that state no license Ol recognizes leave the URL as the only place that says what applies.
+    [Arguments(DeclaredLicenseReferenceKind.Location, "Custom Terms", "https://example.com/terms", true)]
+    [Arguments(DeclaredLicenseReferenceKind.Location, "MIT AND", "https://example.com/terms", true)]
+    [Arguments(DeclaredLicenseReferenceKind.Location, "MIT; Apache-2.0", "https://example.com/terms", true)]
     public async Task Evaluate_DeclaredDocument_FailsOnlyWhenItWasNotRead(DeclaredLicenseReferenceKind kind, string license, string value, bool fails)
     {
         var declared = Declared(license) with { Evidence = new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(kind, Utf8Slice.FromString(value))) };
 
-        await Assert.That(Kind(Component(Declared("MIT"), declared, Document("MIT", Explained)))).IsEqualTo(fails ? LicensePolicyViolationKind.UnconfirmedDocument : null);
+        var component = Component(Declared("MIT"), declared, Document("MIT", Explained)) with { License = Utf8Slice.FromString("MIT"), Status = LicenseStatus.Matched };
+
+        await Assert.That(Kind(component)).IsEqualTo(fails ? LicensePolicyViolationKind.UnconfirmedDocument : null);
+    }
+
+    /// <summary>A document that lost what says it was read, where it is or what was found in it was not measured.</summary>
+    [Test]
+    public async Task Evaluate_ConfirmedDocumentThatLostAField_IsNotMeasured()
+    {
+        var document = Document("MIT", Explained);
+        LicenseCandidate[] damaged =
+        [
+            document with { Source = LicenseCandidateSource.None },
+            document with { Evidence = document.Evidence with { PackageArtifact = document.Evidence.PackageArtifact! with { Path = string.Empty } } },
+            document with { Evidence = document.Evidence with { PackageArtifact = document.Evidence.PackageArtifact! with { Unexplained = null } } },
+            document with { Evidence = document.Evidence with { PackageArtifact = null } },
+        ];
+
+        await Assert.That(Kind(Component(Declared("MIT"), document))).IsNull();
+        foreach (var candidate in damaged)
+        {
+            var changed = Component(Declared("MIT"), candidate) with { License = Utf8Slice.FromString("MIT"), Status = LicenseStatus.Matched };
+            await Assert.That(Kind(changed)).IsEqualTo(LicensePolicyViolationKind.UnmeasuredDocument);
+        }
+    }
+
+    /// <summary>The same loss in a report file: a confirmed document must not stay confirmed without its source.</summary>
+    [Test]
+    [Arguments("source")]
+    [Arguments("evidence")]
+    public async Task ReadReport_ConfirmedDocumentWithoutAField_DoesNotPass(string field)
+    {
+        var report = CreateReport(Component(Declared("MIT"), Document("MIT", Explained)));
+        var candidates = report["components"]![0]!["licenseCandidates"]!.AsArray();
+        var document = candidates.Single(candidate => candidate!["evidence"]?["type"]?.GetValue<string>() == "package-artifact")!.AsObject();
+        await Assert.That(ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out var whole, out _)).IsTrue();
+        await Assert.That(Policy().Evaluate(whole.Components)).IsEmpty();
+
+        document.Remove(field);
+
+        if (!ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out var read, out _)) return;
+        await Assert.That(Policy().Evaluate(read.Components).Single().Kind).IsEqualTo(LicensePolicyViolationKind.UnmeasuredDocument);
     }
 
     [Test]
@@ -83,7 +128,10 @@ public sealed class UnconfirmedLicenseDocumentTests
         LicenseAllowPolicy.TryCreate(["MIT"], ["GPL-3.0-only"], [], requiresConfirmedDocuments: true, Spdx.Index, out var policy, out _);
 
         var violations = policy.Evaluate(components, [DependencyUsage.Development], null, out _, out _, out var allowed);
-        var baseline = LicenseBaseline.FromEntries(LicenseBaseline.CreateEntries(components, policy));
+        // The document is reviewed where the license passes, which for this one is the development allow-list.
+        await Assert.That(LicenseBaseline.CreateEntries(components, policy)).IsEmpty();
+        await Assert.That(LicenseBaseline.CreateEntries(components, policy, null, [DependencyUsage.Runtime])).IsEmpty();
+        var baseline = LicenseBaseline.FromEntries(LicenseBaseline.CreateEntries(components, policy, null, [DependencyUsage.Development]));
         var accepted = policy.Evaluate(components, [DependencyUsage.Development], baseline, out var acknowledged, out _, out var allowedAfter);
         // The same entry does not let the license through where the development allow-list does not apply.
         var runtime = policy.Evaluate(components, [DependencyUsage.Runtime], baseline, out _, out _, out _);
@@ -94,6 +142,48 @@ public sealed class UnconfirmedLicenseDocumentTests
         await Assert.That(acknowledged).IsEqualTo(1);
         await Assert.That(allowedAfter.Length).IsEqualTo(1);
         await Assert.That(runtime.Single().Kind).IsEqualTo(LicensePolicyViolationKind.NotAllowed);
+    }
+
+    /// <summary>A document is accepted only where it is reported, so a rejected license cannot take its documents through in advance.</summary>
+    [Test]
+    public async Task Baseline_LicenseRejectedForThisUsage_DoesNotRecordItsDocuments()
+    {
+        ScanComponent[] components = [Component(Declared("MIT"), Document("MIT", new(4)))];
+        LicenseAllowPolicy.TryCreate(["Apache-2.0"], ["MIT"], [], requiresConfirmedDocuments: true, Spdx.Index, out var narrow, out _);
+
+        foreach (var usage in new[] { DependencyUsage.Runtime, DependencyUsage.Unknown })
+        {
+            await Assert.That(narrow.Evaluate(components, [usage], null, out _, out _, out _).Single().Kind).IsEqualTo(LicensePolicyViolationKind.NotAllowed);
+            var baseline = LicenseBaseline.FromEntries(LicenseBaseline.CreateEntries(components, narrow, null, [usage]));
+            await Assert.That(baseline.Count).IsEqualTo(0);
+            // Once the license is allowed, the document is reported for the first time.
+            await Assert.That(Policy().Evaluate(components, [usage], baseline, out _, out _, out _).Single().Kind).IsEqualTo(LicensePolicyViolationKind.UnconfirmedDocument);
+        }
+
+        await Assert.That(LicenseBaseline.CreateEntries(components, narrow, null, [DependencyUsage.Development]).Length).IsEqualTo(1);
+    }
+
+    /// <summary>Nobody read a document the scan did not read, and without its hash a change to it would go unnoticed.</summary>
+    [Test]
+    [Arguments(DeclaredLicenseReferenceKind.ArtifactPath, "MIT", "docs/LICENSE", "ba05e0fd50d06aeac122de8d1bda7eae53883703246f9969e6736bd25473191b")]
+    [Arguments(DeclaredLicenseReferenceKind.InlineText, "MIT", "", "c7052ca17bcb0361cb77d5b50def95113e4ec425c6c26e99623b9617ff35bb0b")]
+    [Arguments(DeclaredLicenseReferenceKind.Location, "", "https://example.com/terms", "866409a33f7d774de4394b9c430cdbb9314dc6b80020f744a5aabb83fc14f304")]
+    public async Task Baseline_DocumentThatWasNotRead_IsNeitherRecordedNorAccepted(DeclaredLicenseReferenceKind kind, string license, string value, string fingerprint)
+    {
+        var declared = Declared(license) with { Evidence = new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(kind, Utf8Slice.FromString(value))) };
+        var component = Component(Declared("MIT"), declared, Document("MIT", Explained)) with { License = Utf8Slice.FromString("MIT"), Status = LicenseStatus.Matched };
+        // Beside a document that can be reviewed, the unread one still keeps the component out.
+        var mixed = Component(Declared("MIT"), declared, Unidentified()) with { License = Utf8Slice.FromString("MIT"), Status = LicenseStatus.Matched };
+
+        await Assert.That(Kind(component)).IsEqualTo(LicensePolicyViolationKind.UnconfirmedDocument);
+        // A file that states such an entry, as an earlier build wrote it, is not applied.
+        await Assert.That(LicenseBaseline.CreateEntries([component], Policy())).IsEmpty();
+        await Assert.That(LicenseBaseline.CreateEntries([mixed], Policy())).IsEmpty();
+        // The entry that an earlier build of this change wrote for the component is not applied.
+        var written = Accept(Component(Declared("MIT"), Unidentified())).Count;
+        var entry = LicenseBaseline.CreateEntries([Component(Declared("MIT"), Unidentified())], Policy()).Single() with { Fingerprint = fingerprint };
+        await Assert.That(written).IsEqualTo(1);
+        await Assert.That(Kind(component, LicenseBaseline.FromEntries([entry]))).IsEqualTo(LicensePolicyViolationKind.UnconfirmedDocument);
     }
 
     // What a baseline accepts, and when that ends.

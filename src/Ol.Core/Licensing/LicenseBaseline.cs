@@ -153,11 +153,9 @@ public sealed class LicenseBaseline
         var result = new HashSet<LicenseBaselineDocument>(documents.Length);
         foreach (var document in documents)
         {
-            var evidence = component.GetCandidate(document.CandidateIndex).Evidence;
-            var reason = Encoding.UTF8.GetString(document.Kind.ToUtf8());
-            result.Add(evidence.PackageArtifact is { } artifact
-                ? new LicenseBaselineDocument(reason, artifact.Origin == PackageArtifactOrigin.RepositoryFile ? "repository-file" : "package", artifact.Path, artifact.ContentSha256)
-                : new LicenseBaselineDocument(reason, Encoding.UTF8.GetString(DeclaredReferenceKindToUtf8(evidence.DeclaredReference!.Kind)), evidence.DeclaredReference.Value.ToString(), string.Empty));
+            // Only documents the scan read reach here, because the policy lets no other be acknowledged.
+            var artifact = component.GetCandidate(document.CandidateIndex).Evidence.PackageArtifact!;
+            result.Add(new LicenseBaselineDocument(Encoding.UTF8.GetString(document.Kind.ToUtf8()), artifact.Origin == PackageArtifactOrigin.RepositoryFile ? "repository-file" : "package", artifact.Path, artifact.ContentSha256));
         }
 
         return [.. result
@@ -205,7 +203,7 @@ public sealed class LicenseBaseline
     /// <param name="components">The report components.</param>
     /// <param name="policy">The policy that decides what may be acknowledged.</param>
     /// <param name="earlier">What other baselines already acknowledge, which the snapshot leaves out.</param>
-    public static LicenseBaselineEntry[] CreateEntries(ReadOnlySpan<ScanComponent> components, LicenseAllowPolicy policy, LicenseBaseline? earlier = null)
+    public static LicenseBaselineEntry[] CreateEntries(ReadOnlySpan<ScanComponent> components, LicenseAllowPolicy policy, LicenseBaseline? earlier = null, ReadOnlySpan<DependencyUsage> componentUsages = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
         if (components.IsEmpty) return [];
@@ -224,7 +222,7 @@ public sealed class LicenseBaseline
 
             // A separate entry, so accepting a document never accepts a license status, and a baseline written
             // before the policy asked about documents does not answer for them.
-            if (!policy.CanAcknowledgeDocuments(component)) continue;
+            if (!policy.CanAcknowledgeDocuments(component, (uint)i < (uint)componentUsages.Length ? componentUsages[i] : DependencyUsage.Unknown)) continue;
             var unconfirmed = UnconfirmedLicenseDocuments.Find(component);
             if (earlier?.AreDocumentsAcknowledged(component, unconfirmed) == true) continue;
             var documents = CreateDocuments(component, unconfirmed);

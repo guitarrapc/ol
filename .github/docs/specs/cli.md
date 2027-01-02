@@ -361,7 +361,7 @@ When a component in policy scope carries a [license document Ol could not identi
 | Read, no license identified | `license_not_recognized` | Violation |
 | Identified, with [unexplained text](#contract-unexplained-text) | `license_text_not_explained` | Violation |
 | A declared license file or embedded text that the scan did not read | `declared_license_file_not_collected`, `declared_license_text_not_collected` | Violation |
-| A declared URL that the scan did not read, when that claim states no license Ol recognizes | `declared_license_location_not_collected` | Violation |
+| A declared URL that the scan did not read, when that claim by itself does not resolve to a license: it is empty, free text such as `Custom Terms`, or an invalid expression | `declared_license_location_not_collected` | Violation |
 | Identified, and the report does not say whether text is unexplained | `license_text_not_measured` | Inconclusive |
 | None read and none declared | - | Counted |
 
@@ -398,7 +398,7 @@ Only `unknown`, `ambiguous`, `conflict`, and `invalid` may be acknowledged into 
 
 <a id="contract-baseline-documents"></a>
 
-With [`--fail-on-unconfirmed`](#contract-check-fail-on-unconfirmed), a baseline can also acknowledge the unconfirmed documents of a component, `matched` ones included. This is a separate entry, so accepting a document never accepts a license, and an entry written without the option does not answer for the documents. It lists each document with its reason, origin, path and content hash. Its fingerprint covers the identity, status and license of the component and those documents without the reason. It expires when a document changes, appears or goes away, and when the license changes. A document that was not measured or has no hash cannot be acknowledged. Updating a baseline without the option writes no such entries, so the replaced file loses them and the next check with the option fails.
+With [`--fail-on-unconfirmed`](#contract-check-fail-on-unconfirmed), a baseline can also acknowledge the unconfirmed documents of a component, `matched` ones included. This is a separate entry, so accepting a document never accepts a license, and an entry written without the option does not answer for the documents. It lists each document with its reason, origin, path and content hash. Its fingerprint covers the identity, status and license of the component and those documents without the reason. It expires when a document changes, appears or goes away, and when the license changes. A document the scan did not read cannot be acknowledged, because nobody saw what it says and it has no hash that a change would alter; the same holds for one that was not measured. The documents of a component are recorded only when its license passes under the allow-list that applies to its usage, as in the evaluation, so a license that `--allow-dev-licenses` admits for development does not take the documents of a runtime component into the file before they were ever reported. Updating a baseline without the option writes no such entries, so the replaced file loses them and the next check with the option fails.
 
 <a id="contract-policy-sarif"></a>
 

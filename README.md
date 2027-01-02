@@ -601,7 +601,7 @@ Unresolved mechanisms
   license_text_not_explained: 1
 ```
 
-It also fails a package that declares a license file, or only a URL, that the scan did not read. Open each `Reference`, and record the ones you accept with `--baseline ol-baseline.json --update-baseline` and the same option. An entry holds the hash of each document, so it expires when the document changes.
+It also fails a package that declares a license file, or only a URL, that the scan did not read. These cannot be recorded in a baseline, because nobody read them; scan so that Ol reads them. For a document Ol read, open each `Reference`, and record the ones you accept with `--baseline ol-baseline.json --update-baseline` and the same option. An entry holds the hash of each document, so it expires when the document changes.
 
 Scan with the packages installed. Packages for which ol read no document do not fail; `check` prints how many there are. When there is no document at all, as after `scan --no-external-evidence`, or when a report comes from a version that did not record unexplained text, the result is inconclusive and the exit code is `3`. ol does not find every added condition, so passing does not show that there is none ([details](.github/docs/specs/cli.md#contract-check-fail-on-unconfirmed)).
 

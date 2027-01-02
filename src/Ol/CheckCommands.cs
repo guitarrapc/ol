@@ -104,7 +104,7 @@ internal sealed class CheckCommands
             // Only what the earlier files do not already state. Writing the complete snapshot would copy
             // the shared population into the file that composes with it, which is the duplication
             // composing them removes.
-            var entries = LicenseBaseline.CreateEntries(components, policy, acknowledgements);
+            var entries = LicenseBaseline.CreateEntries(components, policy, acknowledgements, reportComponentUsages);
             if (!BaselineFile.TryWrite(baselinePaths[^1], entries, licenseListVersion, out var writeError))
             {
                 Console.Error.WriteLine(writeError);

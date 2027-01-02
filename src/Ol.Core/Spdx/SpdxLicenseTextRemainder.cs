@@ -38,8 +38,8 @@ internal static class SpdxLicenseTextRemainder
     /// <summary>The words without capitals that stand inside a name, join two of them, or stand for holders, as in "and its affiliates".</summary>
     private static readonly string[] NameWords =
     [
-        "and", "or", "et", "de", "del", "der", "van", "von", "du", "da", "di", "dos", "la", "le", "el", "al", "bin", "ten", "dba", "aka", "the", "of", "to", "present",
-        "contributors", "others", "other", "its", "affiliates", "licensors", "subsidiaries", "individual",
+        "and", "or", "et", "de", "del", "der", "van", "von", "du", "da", "di", "dos", "la", "le", "el", "al", "bin", "ten", "dba", "aka", "the", "of", "to", "for", "project", "present",
+        "by", "authors", "contributors", "others", "other", "its", "affiliates", "licensors", "subsidiaries", "individual",
     ];
 
     /// <summary>Creates the words that a line of a title may hold, for one license.</summary>
@@ -196,7 +196,7 @@ internal static class SpdxLicenseTextRemainder
         }
 
         /// <summary>Tests whether a sentence states what a notice covers, a mark, and a holder or a year.</summary>
-        private readonly bool IsNoticeSentence(int start, int end)
+        private bool IsNoticeSentence(int start, int end)
         {
             var mark = start;
             while (mark < end && !IsMark(mark) && !IsReserved(mark, end))
@@ -209,7 +209,7 @@ internal static class SpdxLicenseTextRemainder
         }
 
         /// <summary>Tells a notice from a sentence about copyright and from the third item of a list, which begin with the same words.</summary>
-        private readonly bool NamesAHolder(int mark, int end)
+        private bool NamesAHolder(int mark, int end)
         {
             // The sign is not a word, so the name after it is the marked word itself.
             var isListItem = Is(mark, "c");
@@ -219,16 +219,15 @@ internal static class SpdxLicenseTextRemainder
             if (!isListItem && (name - mark > 1 || (name != mark && name < end && IsMark(name)))) return true;
             if (name == end) return false;
             if (IsYear(Word(name))) return true;
-            if (char.IsLower(Word(name)[0])) return !isListItem && (Is(name, "by") || Is(name, "the"));
-            if (!isListItem) return true;
-            // "(c) Example Corp 2024", but not "(c) Commercial use is prohibited until 2030".
-            if (name + 1 < end && Before(name + 1).IndexOfAnyExcept(' ', '\t') < 0 && char.IsLower(Word(name + 1)[0]) && !IsNameWord(name + 1)) return false;
-            for (var word = name; word < end; word++)
-            {
-                if (IsYear(Word(word))) return true;
-            }
-
-            return false;
+            var year = name;
+            while (year < end && !IsYear(Word(year))) year++;
+            var hasYear = year < end;
+            if (isListItem && !hasYear) return false;
+            // An account or a name without capitals cannot be told from other words, so it is only read when it is short: "jane doe 2024".
+            var first = hasYear && year - name <= 2 && !char.IsAsciiDigit(Word(name)[0]) && !char.IsAsciiDigit(Word(year - 1)[0]) ? year : name;
+            // A script without capitals does not show which words are names.
+            while (first < end && char.IsLetter(Word(first)[0]) && !char.IsUpper(Word(first)[0]) && !char.IsLower(Word(first)[0])) first++;
+            return HoldsOnlyNames(first, end);
         }
 
         /// <summary>Gets the word after the sentence that begins at a word, or the end when no other sentence follows. "All rights reserved" ends one without a period.</summary>
@@ -258,9 +257,16 @@ internal static class SpdxLicenseTextRemainder
                 if (gap.IndexOfAny('!', '?') >= 0 || !(IsOneOf(previous, Abbreviations) || (previous.Length == 1 && (char.IsUpper(previous[0]) || char.IsLower(previous[0]))))) return false;
             }
 
-            for (var next = word; next < end && (next == word || !EndsSentence(Before(next))); next++)
+            var next = word + 1;
+            while (next < end && !EndsSentence(Before(next))) next++;
+            return HoldsOnlyNames(word, next);
+        }
+
+        private bool HoldsOnlyNames(int start, int end)
+        {
+            for (var word = start; word < end; word++)
             {
-                if (!IsNameWord(next) && !IsAddress(next)) return false;
+                if (!IsNameWord(word) && !IsAddress(word)) return false;
             }
 
             return true;
@@ -271,7 +277,12 @@ internal static class SpdxLicenseTextRemainder
             var value = Word(word);
             // "z. s. p. o."
             if (value.Length == 1 && text[bounds[(word * 2) + 1]..].StartsWith(".")) return true;
-            return char.IsUpper(value[0]) || IsYear(value) || IsOneOf(value, NameWords);
+            // "Amazon.com", whose period stands between two words without a space.
+            if (Before(word) is ".") return true;
+            // A number alone is no name, as in "30 days", but "37signals" is one.
+            if (char.IsAsciiDigit(value[0])) return IsYear(value) || value.IndexOfAnyExceptInRange('0', '9') >= 0;
+            // The capital can stand later, as in "jQuery".
+            return char.IsUpper(value[0]) || value.IndexOfAnyInRange('A', 'Z') >= 0 || IsMark(word) || IsOneOf(value, NameWords);
         }
 
         private static bool IsYear(ReadOnlySpan<char> word)
@@ -331,7 +342,7 @@ internal static class SpdxLicenseTextRemainder
             var at = token.IndexOf('@');
             tokenStart = start;
             tokenEnd = end;
-            isAddress = token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || token.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            isAddress = token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || token.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || token.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
                 || (at > 0 && token[at..].Contains('.'));
             return isAddress;
         }

@@ -165,6 +165,14 @@ Where SPDX gives one name to two identifiers, it is always a deprecated identifi
 
 License exception names are not matched. An exception is only ever an operand of `WITH`, where the operand is an identifier.
 
+<a id="contract-spdx-license-field-text"></a>
+
+A license field can hold the whole text of a license instead of a name. PyPI packages such as `tiktoken` publish it that way. A value of at least 128 bytes that is no identifier, name or expression is therefore compared with the [license text templates](#contract-spdx-license-text-matcher), and resolves to the identifier of the one it matches. The candidate keeps the published text as `raw`.
+
+This is stricter than reading a license file, because a field has no place to report what remains unexplained. The value stays unresolved when any of its words is [unexplained](#contract-spdx-license-text-unexplained), when [several identifiers share the text](#contract-spdx-license-text-shared), or when only a URL names the license. [`--strict`](#contract-spdx-license-text-strict) applies as it does to files. Without license texts in the active SPDX data, no value is read this way.
+
+In a sample of PyPI packages, 47 had 60 or more characters in the field and a license file that Ol identifies. 40 of the fields resolve, each to the license of the file. The other 7 are a GPL text, two texts with a further license or notice, two changed texts, a notice with a URL, and the matplotlib license.
+
 <a id="contract-license-set"></a>
 
 A source that enumerates the licenses it found without saying whether they are alternatives or cumulative states a license listing. deps.dev answers that way for Go modules and Maven artifacts. Each member is resolved against the active SPDX data where the listing is built, and the candidate records the result as kind `license-set`, written with `;` between members because `;` is not an SPDX operator and no expression will ever contain it.

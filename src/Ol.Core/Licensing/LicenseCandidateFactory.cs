@@ -234,19 +234,20 @@ public static class LicenseCandidateFactory
             return LicenseStatus.Matched;
         }
 
-        if (!LooksLikeSpdxExpression(value))
+        var isExpression = LooksLikeSpdxExpression(value);
+        if (isExpression && SpdxExpression.TryNormalize(value, spdxLicenseIndex, out normalized, out deprecated))
         {
-            normalized = Utf8Slice.FromOwnedBytes(value.ToArray());
-            return LicenseStatus.Ambiguous;
+            return LicenseStatus.Matched;
         }
 
-        if (SpdxExpression.TryNormalize(value, spdxLicenseIndex, out normalized, out deprecated))
+        // PyPI packages publish the whole text in the license field, which states the license as plainly as its name.
+        if (spdxLicenseIndex.TryResolveLicenseText(value, out normalized, out deprecated))
         {
             return LicenseStatus.Matched;
         }
 
         normalized = Utf8Slice.FromOwnedBytes(value.ToArray());
-        return LicenseStatus.Invalid;
+        return isExpression ? LicenseStatus.Invalid : LicenseStatus.Ambiguous;
     }
 
     private static bool IsUnknown(ReadOnlySpan<byte> value)

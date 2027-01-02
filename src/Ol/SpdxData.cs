@@ -103,9 +103,10 @@ internal readonly record struct SpdxData(
             SpdxGeneratedLicenseData.SeeAlsoUrls,
             SpdxGeneratedLicenseData.SeeAlsoLicenseIds,
             SpdxGeneratedLicenseData.LicenseIdsUtf8);
+        var matcher = LoadBundledMatcher(index, strict);
         return new SpdxData(
-            index,
-            LoadBundledMatcher(index, strict),
+            index.WithLicenseTexts(matcher),
+            matcher,
             "bundled",
             SpdxGeneratedLicenseData.LicenseListVersion,
             "bundled/spdx/builtin",
@@ -127,7 +128,7 @@ internal readonly record struct SpdxData(
         var index = new SpdxLicenseIndex(licenses.Ids, exceptions.Ids, licenses.DeprecatedIds, licenses.Names, licenses.SeeAlsoUrls, licenses.SeeAlsoIds);
         var matcher = LoadMatcher(directory, licenses.Version, index, strict);
         return new SpdxData(
-            index,
+            index.WithLicenseTexts(matcher),
             matcher,
             source,
             licenses.Version,

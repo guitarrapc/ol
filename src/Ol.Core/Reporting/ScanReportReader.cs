@@ -844,6 +844,7 @@ public static class ScanReportReader
         var dependency = DependencyType.Unknown;
         var suppliedBy = ComponentSupply.None;
         LicenseCandidate[] candidates = [];
+        var candidatesWithoutStatus = false;
         string[] warnings = [];
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -867,7 +868,7 @@ public static class ScanReportReader
                     return false;
                 }
             }
-            else if (reader.ValueTextEquals("licenseCandidates"u8)) candidates = ReadCandidates(ref reader);
+            else if (reader.ValueTextEquals("licenseCandidates"u8)) candidates = ReadCandidates(ref reader, out candidatesWithoutStatus);
             else if (reader.ValueTextEquals("warnings"u8)) warnings = ReadStringArray(ref reader);
             else
             {
@@ -882,8 +883,15 @@ public static class ScanReportReader
             return false;
         }
 
-        // Ol writes the source of every claim, and a declared reference as a kind with a value. A claim without its
-        // source would also hide every claim after it, and a reference without its kind would stop being a reference.
+        // Ol writes the source and the status of every claim, and a declared reference as a kind with a value. A claim
+        // without its source would also hide every claim after it, one without its status would read as a document Ol
+        // could not identify, and a reference without its kind would stop being a reference.
+        if (candidatesWithoutStatus)
+        {
+            error = "A license candidate of a report component is missing a status that Ol writes.";
+            return false;
+        }
+
         foreach (var candidate in candidates)
         {
             if (candidate.Source == LicenseCandidateSource.None)
@@ -935,8 +943,9 @@ public static class ScanReportReader
         return result;
     }
 
-    private static LicenseCandidate[] ReadCandidates(ref Utf8JsonReader reader)
+    private static LicenseCandidate[] ReadCandidates(ref Utf8JsonReader reader, out bool withoutStatus)
     {
+        withoutStatus = false;
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) return [];
 
         var result = new List<LicenseCandidate>();
@@ -946,6 +955,7 @@ public static class ScanReportReader
             var kind = LicenseCandidateKind.None;
             string raw = string.Empty, normalized = string.Empty;
             var status = LicenseStatus.Unknown;
+            var statusRead = false;
             var deprecated = false;
             var warnings = LicenseCandidateWarnings.None;
             var evidence = default(LicenseEvidence);
@@ -956,7 +966,7 @@ public static class ScanReportReader
                 else if (reader.ValueTextEquals("kind"u8)) kind = LicenseCandidateIdentifiers.ParseKind(Encoding.UTF8.GetBytes(ReadString(ref reader)));
                 else if (reader.ValueTextEquals("raw"u8)) raw = ReadString(ref reader);
                 else if (reader.ValueTextEquals("normalized"u8)) normalized = ReadString(ref reader);
-                else if (reader.ValueTextEquals("status"u8)) LicenseStatusIdentifiers.TryParse(Encoding.UTF8.GetBytes(ReadString(ref reader)), out status);
+                else if (reader.ValueTextEquals("status"u8)) statusRead = LicenseStatusIdentifiers.TryParse(Encoding.UTF8.GetBytes(ReadString(ref reader)), out status);
                 else if (reader.ValueTextEquals("deprecated"u8)) deprecated = reader.Read() && reader.TokenType == JsonTokenType.True;
                 else if (reader.ValueTextEquals("warnings"u8)) warnings = LicenseCandidateIdentifiers.ParseWarnings(ReadStringArray(ref reader));
                 else if (reader.ValueTextEquals("evidence"u8)) evidence = ReadEvidence(ref reader);
@@ -967,6 +977,7 @@ public static class ScanReportReader
                 }
             }
 
+            withoutStatus |= !statusRead;
             result.Add(new LicenseCandidate(
                 source,
                 kind,

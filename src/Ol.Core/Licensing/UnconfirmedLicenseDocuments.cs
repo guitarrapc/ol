@@ -117,26 +117,37 @@ public static class UnconfirmedLicenseDocuments
         => candidate.Source == LicenseCandidateSource.PackageArtifact || candidate.Evidence.Kind == LicenseEvidenceKind.PackageArtifact;
 }
 
-/// <summary>The span of candidates that holds every document the scan read; empty when it read none.</summary>
+/// <summary>The candidates that hold the documents the scan read; empty when it read none.</summary>
 /// <remarks>
 /// Each declaration is compared with the read documents. Looking for them again per declaration made
-/// a component with many declarations quadratic, including one for which nothing was read at all.
+/// a component with many declarations quadratic, including one for which nothing was read at all, and so
+/// did walking the declarations that lie between two documents. <paramref name="Scattered"/> is null while
+/// the documents are adjacent, which needs no list.
 /// </remarks>
-internal readonly record struct ReadLicenseDocuments(int First, int End)
+internal readonly record struct ReadLicenseDocuments(int First, int End, int[]? Scattered = null)
 {
     /// <summary>Finds the read documents once per component.</summary>
     public static ReadLicenseDocuments Find(in ScanComponent component)
     {
         var first = 0;
         var end = 0;
+        var count = 0;
         for (var i = 0; i < component.CandidateCount; i++)
         {
             if (component.GetCandidate(i).Evidence.PackageArtifact is null) continue;
             if (end == 0) first = i;
             end = i + 1;
+            count++;
         }
 
-        return new ReadLicenseDocuments(first, end);
+        if (count == end - first) return new ReadLicenseDocuments(first, end);
+        var scattered = new int[count];
+        for (int i = first, next = 0; i < end; i++)
+        {
+            if (component.GetCandidate(i).Evidence.PackageArtifact is not null) scattered[next++] = i;
+        }
+
+        return new ReadLicenseDocuments(first, end, scattered);
     }
 
     /// <summary>Reports whether a declared file or URL is a document this scan read.</summary>
@@ -159,9 +170,10 @@ internal readonly record struct ReadLicenseDocuments(int First, int End)
     public bool Contains(in ScanComponent component, DeclaredLicenseReference declared)
     {
         string? value = null;
-        for (var i = First; i < End; i++)
+        var count = Scattered?.Length ?? End - First;
+        for (var n = 0; n < count; n++)
         {
-            if (component.GetCandidate(i).Evidence.PackageArtifact is not { } document) continue;
+            if (component.GetCandidate(Scattered is null ? First + n : Scattered[n]).Evidence.PackageArtifact is not { } document) continue;
             value ??= declared.Value.ToString();
             if (declared.Kind == DeclaredLicenseReferenceKind.Location)
             {

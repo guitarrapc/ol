@@ -322,6 +322,11 @@ public sealed class UnconfirmedLicenseDocumentTests
             Component(Declared("MIT"), unread, Document("MIT", Explained)) with { License = Utf8Slice.FromString("MIT"), Status = LicenseStatus.Matched },
             Component(unread) with { Status = LicenseStatus.Unknown },
             Component(unread, Unidentified()) with { Status = LicenseStatus.Unknown },
+            // A single document that cannot be accepted, so that nothing beside it keeps the component out.
+            Component(Declared("MIT"), Document("MIT", null)),
+            Component(Document("MIT", null)),
+            Component(Declared("MIT"), Unidentified(hash: "x")),
+            Component(Declared("MIT"), Document("MIT", new(4), hash: "x")),
         ];
         var failures = new List<string>();
         foreach (var component in components)
@@ -364,6 +369,39 @@ public sealed class UnconfirmedLicenseDocumentTests
                 }
             }
         }
+    }
+
+    /// <summary>A claim without a status Ol writes is not read as a document Ol could not identify, which a baseline accepts.</summary>
+    [Test]
+    [Arguments(null)]
+    [Arguments("\"matchd\"")]
+    [Arguments("7")]
+    public async Task ReadReport_DocumentWithoutItsStatus_IsRejected(string? status)
+    {
+        foreach (var component in new[] { Component(Declared("MIT"), Document("MIT", null)), Component(Declared("MIT"), Unidentified()) })
+        {
+            var report = CreateReport(component);
+            var document = report["components"]![0]!["licenseCandidates"]!.AsArray().Single(candidate => candidate!["source"]!.GetValue<string>() == "package-artifact")!.AsObject();
+            // As written, the document Ol could not identify is accepted and the one that was not measured is not.
+            await Assert.That(ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out var whole, out _)).IsTrue();
+            await Assert.That(LicenseBaseline.CreateEntries(whole.Components, Policy()).Length).IsEqualTo(component.GetCandidate(1).Status == LicenseStatus.Unknown ? 1 : 0);
+
+            if (status is null) document.Remove("status");
+            else document["status"] = JsonNode.Parse(status);
+
+            await Assert.That(ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out _, out var error)).IsFalse();
+            await Assert.That(error).Contains("status");
+        }
+    }
+
+    /// <summary>Documents that other claims lie between are still the ones a declaration is compared with.</summary>
+    [Test]
+    public async Task Find_DocumentsApartFromEachOther_AnswerTheDeclarationsBetweenThem()
+    {
+        LicenseCandidate File(string path) => Declared("MIT") with { Evidence = new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.ArtifactPath, Utf8Slice.FromString(path))) };
+        var component = Component(Document("MIT", Explained, "COPYING"), File("LICENSE"), File("docs/LICENSE"), File("COPYING"), Document("MIT", Explained, "LICENSE"));
+
+        await Assert.That(UnconfirmedLicenseDocuments.Find(component)).IsEquivalentTo([new UnconfirmedLicenseDocument(2, UnconfirmedDocumentKind.FileNotCollected)]);
     }
 
     [Test]
@@ -428,7 +466,7 @@ public sealed class UnconfirmedLicenseDocumentTests
             await Assert.That(Rows(unmeasured.Stdout)).Contains("plain|1.0.0|npm|pkg:npm/plain@1.0.0|MIT|license document was not measured|license_text_not_measured|LICENSE|-");
 
             // With the only components that have a document excluded, the report still holds documents, and the result says which is missing.
-            var scoped = await CheckAsync(olderReport.Replace("older", "report"), "--fail-on-unconfirmed", "--exclude-packages", "pkg:npm/plain,pkg:npm/added,pkg:npm/other");
+            var scoped = await CheckAsync(report, "--fail-on-unconfirmed", "--exclude-packages", "pkg:npm/plain,pkg:npm/added,pkg:npm/other");
             await Assert.That(scoped.ExitCode).IsEqualTo(3).Because(scoped.Stdout);
             await Assert.That(scoped.Stdout).Contains("no component in policy scope has a license document that Ol read");
             // Excluding everything is a statement of scope by the caller and passes, as it does without the option.

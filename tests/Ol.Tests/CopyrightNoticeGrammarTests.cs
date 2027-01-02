@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.RegularExpressions;
 using Ol.Core.Spdx;
 
 namespace Ol.Tests;
@@ -9,7 +12,7 @@ namespace Ol.Tests;
 /// </remarks>
 public sealed class CopyrightNoticeGrammarTests
 {
-    private static readonly string[] Notices =
+    internal static readonly string[] Notices =
     [
         "Copyright 2024",
         "Copyright 2013-2017 Docker, Inc.",
@@ -29,6 +32,10 @@ public sealed class CopyrightNoticeGrammarTests
         "© 2024 Example Inc. and its affiliates",
         "(c) 2024 Jane Doe",
         "(c) Copyright 2024 Jane O'Brien",
+        "Copyright 2024 Example All rights reserved.",
+        "Copyright 2024 Jane Doe All rights reserved.",
+        "Copyright 2024 Jane Doe And its affiliates",
+        "Copyright 2013–2017 Example",
     ];
 
     [Test]
@@ -39,6 +46,12 @@ public sealed class CopyrightNoticeGrammarTests
 
     [Test]
     [Arguments("")]
+    [Arguments("Copyright 2024 Example. All")]
+    [Arguments("Copyright 2024 Example. All rights")]
+    [Arguments("Copyright 2024 Example All")]
+    [Arguments("Copyright 2024 Example and")]
+    [Arguments("Copyright 2024 Example and its")]
+    [Arguments("Copyright 2024 The")]
     [Arguments("Copyright")]
     [Arguments("Copyright Example")]
     [Arguments("Copyright Example Inc.")]
@@ -106,10 +119,91 @@ public sealed class CopyrightNoticeGrammarTests
         }
     }
 
+    /// <summary>Compares the code with the grammar that <c>spdx.md</c> states, for every sequence of up to four words after each beginning.</summary>
+    [Test]
+    [Arguments("")]
+    [Arguments("Copyright 2024")]
+    [Arguments("Copyright 2024 Example Example")]
+    [Arguments("© The pay")]
+    public async Task IsNotice_EveryShortSequence_AgreesWithTheDocumentedGrammar(string beginning)
+    {
+        string[] alphabet = ["Copyright", "©", "(c)", "2024", "-", ",", ".", "Example", "pay", "The", "Authors", "Inc", "and", "its", "All", "rights", "reserved", "present", "✗"];
+        var grammar = ReadGrammar(out _);
+        var differences = new List<string>();
+        var accepted = 0;
+        Compare(beginning, 4);
+
+        await Assert.That(string.Join('\n', differences.Take(10))).IsEqualTo("");
+        await Assert.That(accepted).IsGreaterThan(3);
+
+        void Compare(string line, int remaining)
+        {
+            var expected = grammar.IsMatch(line.Length == 0 ? line : line + " ");
+            if (expected) accepted++;
+            if (CopyrightNoticeGrammar.IsNotice(line) != expected) differences.Add($"{line}: the document says {expected}");
+            if (remaining == 0) return;
+            foreach (var word in alphabet) Compare(line.Length == 0 ? word : $"{line} {word}", remaining - 1);
+        }
+    }
+
+    [Test]
+    public async Task IsNotice_EveryQuotedWord_AgreesWithTheDocumentedGrammar()
+    {
+        var grammar = ReadGrammar(out var quoted);
+        await Assert.That(quoted.Count).IsGreaterThan(30);
+        foreach (var word in quoted)
+        {
+            foreach (var line in new[] { $"Copyright 2024 {word}", $"Copyright 2024 Example {word}", $"Copyright 2024 Example , {word}", $"Copyright 2024 Example and {word}", $"Copyright 2024 Example and {word} Authors", $"© The pay {word}", $"© The {word} Authors", $"{word} 2024" })
+            {
+                await Assert.That(CopyrightNoticeGrammar.IsNotice(line)).IsEqualTo(grammar.IsMatch(line + " ")).Because(line);
+            }
+        }
+    }
+
+    /// <summary>Translates the grammar of the document into an expression over words that are each followed by a space.</summary>
+    private static Regex ReadGrammar(out HashSet<string> quoted, [CallerFilePath] string sourceFilePath = "")
+    {
+        var document = File.ReadAllText(Path.Combine(Path.GetDirectoryName(sourceFilePath)!, "..", "..", ".github", "docs", "specs", "spdx.md"));
+        var start = document.IndexOf("CopyrightLine = (", StringComparison.Ordinal);
+        var rules = document[start..document.IndexOf("```", start, StringComparison.Ordinal)].Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(static rule => rule.Split('=', 2, StringSplitOptions.TrimEntries)).ToDictionary(static rule => rule[0], static rule => rule[1]);
+        // The words that the document describes in prose, for the words of these tests.
+        var terminals = new Dictionary<string, string> { ["Year"] = "(?:2024 )", ["NameWord"] = "(?:Example )", ["Identifier"] = "(?:(?:Example|pay) )" };
+        var words = new HashSet<string>(StringComparer.Ordinal);
+        var expression = Translate("CopyrightLine");
+        quoted = words;
+        return new Regex($"^{expression}$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+        string Translate(string name)
+        {
+            if (terminals.TryGetValue(name, out var terminal)) return terminal;
+            var result = new StringBuilder("(?:");
+            foreach (Match part in Regex.Matches(rules[name], "\"(?<word>[^\"]+)\"|(?<name>[A-Za-z]+)|(?<mark>[^\\s])"))
+            {
+                if (part.Groups["word"].Success)
+                {
+                    words.Add(part.Groups["word"].Value);
+                    result.Append(name == "Organization" ? "(?:" : "(?i:").Append(Regex.Escape(part.Groups["word"].Value)).Append(" )");
+                }
+                else if (part.Groups["name"].Success)
+                {
+                    result.Append(Translate(part.Groups["name"].Value));
+                }
+                else
+                {
+                    result.Append(part.Value switch { "(" or "[" or "{" => "(?:", ")" => ")", "]" => ")?", "}" => ")*", "|" => "|", "," => "", _ => throw new InvalidOperationException(part.Value) });
+                }
+            }
+
+            return result.Append(')').ToString();
+        }
+    }
+
     /// <summary>Records the known limit: the grammar reads forms and not meanings, and one or two words with capitals are a name.</summary>
     [Test]
     [Arguments("Copyright 2024 Noncommercial Only")]
     [Arguments("Copyright 2024 Pay Authors")]
+    [Arguments("Copyright 2024 No-Commercial-Use")]
     public async Task IsNotice_ConditionInTheFormOfAName_IsRead(string line)
     {
         await Assert.That(CopyrightNoticeGrammar.IsNotice(line)).IsTrue();

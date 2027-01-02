@@ -129,7 +129,7 @@ internal static class SpdxLicenseTextNotices
             for (var end = start + 1; end <= Count && end - start <= optional.MaximumWords; end++)
             {
                 hash = end == start + 1 ? HashWord(start) : Append(hash, end - 1);
-                if ((BreaksLine(end) || EndsSentence(end)) && IsPassed(start) && IsPassed(end) && optional.Blocks.Contains(hash)) return end;
+                if ((BreaksLine(end) || EndsSentence(end)) && Begins(start) && Ends(end) && optional.Blocks.Contains(hash)) return end;
                 if (EndsSentence(end)) break;
             }
 
@@ -148,7 +148,7 @@ internal static class SpdxLicenseTextNotices
             {
                 hash += HashWord(start) * power;
                 power *= SpdxLicenseTextPassages.Multiplier;
-                if ((BreaksLine(start) || EndsSentence(start)) && IsPassed(start) && IsPassed(end) && optional.Blocks.Contains(hash)) return start;
+                if ((BreaksLine(start) || EndsSentence(start)) && Begins(start) && Ends(end) && optional.Blocks.Contains(hash)) return start;
                 if (EndsSentence(start)) break;
                 hash += HashPunctuation(Before(start)) * power;
                 power *= SpdxLicenseTextPassages.Multiplier;
@@ -159,43 +159,66 @@ internal static class SpdxLicenseTextNotices
             return lineStart >= first && BreaksLine(end) && IsCopyrightNotice(lineStart, end) ? lineStart : -1;
         }
 
+        /// <summary>Divides the characters in front of a word, so that each belongs to one part of the document.</summary>
+        /// <param name="word">The word, or the number of words for the characters after the last one.</param>
+        /// <param name="tail">The characters that belong to the word before: the rest of its line, or on the same line the marks that touch it.</param>
+        /// <param name="between">The lines without a word between the two, with the line breaks.</param>
+        /// <param name="head">The characters that belong to this word, on its line.</param>
+        private void Divide(int word, out ReadOnlySpan<char> tail, out ReadOnlySpan<char> between, out ReadOnlySpan<char> head)
+        {
+            var gap = Before(word);
+            var first = gap.IndexOfAny('\n', '\r');
+            var last = gap.LastIndexOfAny('\n', '\r') + 1;
+            if (first < 0) first = last = word == 0 ? 0 : word == Count ? gap.Length : TailLength(gap);
+            // No word stands before the first line, and none after the last one.
+            if (word == 0) first = 0;
+            if (word == Count) last = gap.Length;
+            tail = gap[..first];
+            between = gap[first..last];
+            head = gap[last..];
+        }
+
         /// <summary>Gets where the rest of a document begins after notices that end in front of a word.</summary>
         public int StartOf(int word)
         {
-            var gap = Before(word);
-            return bounds[word * 2] - gap.Length + (gap.LastIndexOf('\n') is >= 0 and var line ? line + 1 : TailLength(gap));
+            Divide(word, out _, out _, out var head);
+            return bounds[word * 2] - head.Length;
         }
 
         /// <summary>Gets where the rest of a document ends before notices that begin after a word.</summary>
-        public int EndOf(int word) => bounds[(word * 2) + 1] + TailLength(Before(word + 1));
-
-        /// <summary>Tests whether a line, with the marks in front of its first word and after its last one, is a copyright notice.</summary>
-        private bool IsCopyrightNotice(int start, int end)
+        public int EndOf(int word)
         {
-            var head = Before(start);
-            var from = head.LastIndexOfAny('\n', '\r') + 1;
-            var tail = Before(end);
-            var to = tail.IndexOfAny('\n', '\r');
-            if (to < 0) to = tail.Length;
-            // What stands between this line and the words around it belongs to neither.
-            var ended = start == 0 ? 0 : Math.Min(from, TailLength(head));
-            if (!IsDecoration(head[ended..from]) || !IsDecoration(tail[to..])) return false;
-            var notice = text[(bounds[start * 2] - head.Length + from)..(bounds[(end * 2) - 1] + to)];
-            return CopyrightNoticeGrammar.IsNotice(notice.TrimStart().TrimStart(Decoration));
+            Divide(word + 1, out var tail, out _, out _);
+            return bounds[(word * 2) + 1] + tail.Length;
         }
 
-        /// <summary>Tests whether the characters in front of a word only end one block, decorate, and begin the next.</summary>
-        private bool IsPassed(int word)
+        /// <summary>Tests whether a line, from its first character to its last one, is a copyright notice.</summary>
+        private bool IsCopyrightNotice(int start, int end)
         {
-            var gap = Before(word);
-            var tail = word == 0 ? default : gap[..TailLength(gap)];
-            foreach (var character in tail)
+            Divide(start, out _, out var above, out var head);
+            Divide(end, out var tail, out var below, out _);
+            return IsDecoration(above) && IsDecoration(below)
+                && CopyrightNoticeGrammar.IsNotice(text[(bounds[start * 2] - head.Length)..(bounds[(end * 2) - 1] + tail.Length)].TrimStart(" \t" + Decoration));
+        }
+
+        /// <summary>Tests whether a block can begin at a word: only marks that enclose or decorate it stand in front.</summary>
+        private bool Begins(int word)
+        {
+            Divide(word, out _, out var between, out var head);
+            return IsDecoration(between) && head.IndexOfAnyExcept(" \t" + Decoration + Enclosing) < 0;
+        }
+
+        /// <summary>Tests whether a block can end in front of a word: only marks that end, enclose or decorate it follow.</summary>
+        private bool Ends(int word)
+        {
+            Divide(word, out var tail, out var between, out _);
+            var marks = tail[..TailLength(tail)];
+            foreach (var character in marks)
             {
-                if (!(character is '.' or '/' || Enclosing.Contains(character) || (character == '!' && tail.EndsWith("!)")))) return false;
+                if (!(character is '.' or '/' || Enclosing.Contains(character) || (character == '!' && marks.EndsWith("!)")))) return false;
             }
 
-            var rest = gap[tail.Length..];
-            return rest.IndexOfAnyExcept(" \t\r\n" + Decoration + Enclosing) < 0;
+            return IsDecoration(between) && IsDecoration(tail[marks.Length..]);
         }
 
         private static bool IsDecoration(ReadOnlySpan<char> characters) => characters.IndexOfAnyExcept(" \t\r\n" + Decoration) < 0;

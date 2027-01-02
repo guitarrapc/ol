@@ -389,24 +389,26 @@ Document = { Notice } LicenseBody { Notice }
 Notice   = CopyrightLine | OptionalBlock
 ```
 
-- Only whole notices at the start and the end are removed. Blank lines, rules such as `----`, and comment marks between them are passed over. Any other character stays, and the template refuses it.
+- Only whole notices at the start and the end are removed. Blank lines, rules such as `----`, and comment marks are passed over. Any other character that fits no notice stays, and the template refuses it.
 - The rest has to match as any document does, including [shared texts](#contract-spdx-license-text-shared) and [passages of another license](#contract-spdx-license-text-single-answer), and to resolve to the license the URL names. Removing a notice never decides the answer.
 - `--strict` removes nothing.
 
 An `OptionalBlock` is a sentence, or a paragraph such as a heading, that the template of the license marks as optional. `Apache-2.0` marks its title and its appendix, which holds the notice. The words and the punctuation between them have to be the same, and the document may end no sentence inside it. Only line breaks, quotation marks, brackets and comment marks may differ. So a notice that is cut off after `you may not use this file`, or split there by a period, stays.
 
-A `CopyrightLine` has to fit this grammar up to its last character:
+A `CopyrightLine` has to fit this grammar from its first character to its last one. A comma joins words or marks, and only spaces and tabs may stand between them:
 
 ```ebnf
-CopyrightLine = Mark, ( Years, [ Holder ] | Project ), [ "." | "," ], [ "All rights reserved", [ "." ] ] ;
-Mark          = "Copyright", [ Sign ] | Sign, [ "Copyright" ] ;
-Sign          = "©" | "(c)" ;
+CopyrightLine = ( Mark, Years, [ Holder ] | WordMark, Project ), [ "." | "," ], [ "All", "rights", "reserved", [ "." ] ] ;
+Mark          = WordMark | "(c)" ;
+WordMark      = "Copyright", [ "©" | "(c)" ] | "©", [ "Copyright" ] | "(c)", "Copyright" ;
 Years         = YearRange, { ",", YearRange }, [ "," ] ;
 YearRange     = Year, [ ( "-" | "–" ), [ Year | "present" ] ] ;
 Holder        = Project
-              | [ "The" ], NameWord, 3 * [ NameWord ], Role
-              | [ "The" ], NameWord, 3 * [ NameWord ], [ "," ], Organization, [ "." ], [ Further ]
-              | [ "The" ], NameWord, [ NameWord ], [ Further ] ;
+              | LongName, Role
+              | LongName, [ "," ], Organization, [ "." ], [ Further ]
+              | ShortName, [ Further ] ;
+LongName      = [ "The" ], NameWord, [ NameWord ], [ NameWord ], [ NameWord ] ;
+ShortName     = [ "The" ], NameWord, [ NameWord ] ;
 Project       = "The", Identifier, Role ;
 Role          = "Authors" | "Contributors" | "Developers" | "Team" ;
 Organization  = "Inc" | "Ltd" | "Limited" | "LLC" | "Corp" | "Corporation" | "Co" | "Company"
@@ -414,18 +416,24 @@ Organization  = "Inc" | "Ltd" | "Limited" | "LLC" | "Corp" | "Corporation" | "Co
 Further       = "and", [ "its" | "the" | "other" ], ( "Authors" | "Contributors" | "Affiliates" | "Subsidiaries" | "Others" ) ;
 ```
 
-- Only `Organization` depends on case. A `Year` is from 1900 to 2099.
-- A `NameWord` begins with a capital and not with `Licen`, because that names a license. An `Identifier` can be written without one, as in `The fast_float authors`, and only there.
-- After `(c)` alone a year is required, because `(c)` also numbers an item of a list.
+- An `Identifier` is a word that begins with a letter, that the grammar does not quote, and that does not begin with `licen`, because that names a license. A `NameWord` is one that also begins with a capital. So `All` or `Inc` is never a part of a name, and a name without a capital is read only in `The fast_float authors`.
+- A word can hold `.`, `-`, `_` or an apostrophe between two letters or digits, as in `Determined.ai`. A `Year` is from 1900 to 2099, and is a word of its own in `2013-2017`.
+- Only `Organization` depends on case.
+- `(c)` alone needs a year, because it also numbers an item of a list.
 - A holder that no `Role` or `Organization` shows to be one has at most two words. Three are enough for a condition such as `COMMERCIAL USE PROHIBITED`.
+- A line of more than 63 words and marks is not read.
+
+**When a position is fixed.** Reading a rule fixes nothing. Every rule returns all positions at which it can end, and a line is a notice only when the end of the line is one of them. So an optional part that is there only in part, as in `Example. All rights`, refuses the line, and no rule takes words that a later rule needs. A test reads the grammar from this document and compares it with the code for every short sequence of its words.
+
+**Where a part begins and ends.** Each character belongs to one part of the document. A line with a word belongs to the notice or the text that the word belongs to, up to the line break. When a sentence ends inside a line, only the marks that touch its last word belong to it. Lines without a word between two parts may hold only decoration, such as `----`. A mark in front of a notice, such as `©`, therefore never belongs to the notice above it.
 
 The grammar is closed: a form that is missing costs an answer and accepts nothing wrong. Before adding one, show which real files need it and which conditions it would also accept.
 
 In 2,863 license files, 32 files resolve again, 28 as `Apache-2.0` and 4 as `Unlicense`. No other answer changed. 34 package versions without a declaration depend on them. Files that stay unresolved although they hold the whole text include a list of other licenses for parts of the code, an exception to the license, a reworded notice, a copyright line with a web address, a holder of three words, and a holder such as `2014-2024 xarray Developers` without a copyright mark.
 
-Known limit: a grammar reads forms and not meanings. A condition that has the form of a holder, such as `Copyright 2024 Noncommercial Only`, is removed, and the report does not show it either.
+Known limit: a grammar reads forms and not meanings. A condition that has the form of a holder, such as `Copyright 2024 Noncommercial Only` or `Copyright 2024 No-Commercial-Use`, is removed, and the report does not show it either.
 
-Lesson learned: two versions asked whether each word can belong to a name. The first reused the rules that [explain words for a reader](#contract-spdx-license-text-unexplained), and resolved `Apache-2.0` for a text followed by a cut-off notice, by `This software is licensed under the Expat License.`, or by `(c) No Commercial Use`. The second had rules of its own, and still removed `(c) pay authors` and `Copyright 2024 Example Inc. No Commercial Use`. A list of words that are allowed or forbidden has no end. A rule that decides has to read the whole line and refuse what it does not name.
+Lesson learned: two earlier versions asked whether each word can belong to a name. The first reused the rules that [explain words for a reader](#contract-spdx-license-text-unexplained), and resolved `Apache-2.0` for a text followed by a cut-off notice, by `This software is licensed under the Expat License.`, or by `(c) No Commercial Use`. The second had rules of its own, and still removed `(c) pay authors` and `Copyright 2024 Example Inc. No Commercial Use`. A list of words that are allowed or forbidden has no end. The third had the grammar, and read it greedily, so the code accepted lines that the grammar refuses, and the reverse. A rule that decides has to read the whole line and refuse what it does not name.
 
 This exists because reproducing a license text and pointing at it are both declarations, and recognizing only the first made the second invisible to the ambiguity rule rather than merely unrecognized. A `LICENSE` file that carries the Apache-2.0 notice paragraph and the canonical Apache URL states its license as plainly as one that reproduces the text. The reverse case is what makes it necessary: xunit 2.4.1 ships a `license.txt` that puts the project under Apache-2.0 in notice form and then quotes MIT in full for imported code in one subdirectory. Reading templates alone found exactly one identifier there and reported the package as MIT, which is both wrong and the failure mode the single-identifier requirement exists to prevent. GitHub's own license API answers `NOASSERTION` for that file.
 

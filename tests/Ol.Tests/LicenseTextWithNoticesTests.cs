@@ -167,6 +167,39 @@ public sealed class LicenseTextWithNoticesTests
     }
 
     [Test]
+    public async Task Identify_EveryPairOfNotices_ResolvesInEitherOrderAndOnEitherSide()
+    {
+        string[] notices = [.. CopyrightNoticeGrammarTests.Notices, License];
+        var failed = new System.Collections.Concurrent.ConcurrentBag<string>();
+        Parallel.ForEach(notices, first =>
+        {
+            foreach (var second in notices)
+            {
+                if (Identify($"{first}\n{second}\n\n{Apache}") != "Apache-2.0 Template 0") failed.Add($"before: {first} + {second}");
+                if (Identify($"{Apache}\n\n{first}\n{second}") != "Apache-2.0 Template 0") failed.Add($"after: {first} + {second}");
+            }
+        });
+
+        await Assert.That(string.Join('\n', failed.Take(10))).IsEqualTo("");
+    }
+
+    [Test]
+    [Arguments("✗\nCopyright 2024 Example\n\n{0}")]
+    [Arguments("Copyright 2024 Example ✗\n\n{0}")]
+    [Arguments("Copyright 2024 Example\n✗\n{0}")]
+    [Arguments("Copyright 2024 Example\n✗ {0}")]
+    [Arguments("{0} ✗\nCopyright 2024 Example")]
+    [Arguments("{0}\n✗\nCopyright 2024 Example")]
+    [Arguments("{0}\n✗ Copyright 2024 Example")]
+    [Arguments("{0}\nCopyright 2024 Example ✗")]
+    [Arguments("{0}\nCopyright 2024 Example\n✗")]
+    public async Task Identify_UnknownMarkAtABoundary_IsNotPassedOver(string document)
+    {
+        await Assert.That(Identify(string.Format(null, document.Replace(" ✗", "", StringComparison.Ordinal).Replace("✗ ", "", StringComparison.Ordinal).Replace("✗", "", StringComparison.Ordinal), Apache))).IsEqualTo("Apache-2.0 Template 0");
+        await Assert.That(Identify(string.Format(null, document, Apache))).IsEqualTo("Apache-2.0 FailedText ");
+    }
+
+    [Test]
     public async Task Identify_NoticeInsideTheText_ResolvesNothing()
     {
         var middle = Terms.IndexOf("4. Redistribution", StringComparison.Ordinal);

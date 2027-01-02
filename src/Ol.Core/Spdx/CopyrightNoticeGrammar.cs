@@ -1,202 +1,217 @@
+using System.Numerics;
+
 namespace Ol.Core.Spdx;
 
-/// <summary>Tests whether a whole line is a copyright notice of a closed grammar.</summary>
+/// <summary>Tests whether a whole line is a copyright notice of the closed grammar in <c>spdx.md</c>.</summary>
 /// <remarks>
-/// The grammar stands in <c>spdx.md</c>. A line that it does not read to the last character is no notice, so a word, a
-/// mark or a second sentence that no rule names refuses the line. A rule that accepts a free word does so only at its
-/// place in a form, never because the word could belong to a name.
+/// No rule commits to a position. A rule receives every position at which it may begin, and returns every position at
+/// which it can end, so a rule that fails leaves nothing behind and a longer reading never hides a shorter one. The line
+/// is a notice when its last position is among the ends. The methods have the names of the rules, and a test compares
+/// them with the grammar as the document states it.
 /// </remarks>
-internal ref struct CopyrightNoticeGrammar
+internal readonly ref struct CopyrightNoticeGrammar
 {
-    /// <summary>The most words in front of the word that shows an organization or a group.</summary>
-    private const int MaximumNameWords = 4;
-
-    /// <summary>The most words of a holder that nothing else shows to be one. Three words are enough for a condition.</summary>
-    private const int MaximumPlainNameWords = 2;
+    /// <summary>The most words and marks of a line. Each position is one bit, and the position after the last one needs a bit too.</summary>
+    private const int MaximumTokens = 63;
 
     private static readonly string[] OrganizationWords = ["Inc", "Ltd", "Limited", "LLC", "Corp", "Corporation", "Co", "Company", "GmbH", "AG", "S.A", "B.V", "Foundation"];
 
     private static readonly string[] RoleWords = ["Authors", "Contributors", "Developers", "Team"];
 
-    private static readonly string[] FurtherHolders = ["Authors", "Contributors", "Affiliates", "Subsidiaries", "Others"];
+    private static readonly string[] FurtherWords = ["Authors", "Contributors", "Affiliates", "Subsidiaries", "Others"];
+
+    private static readonly string[] OtherWords = ["Copyright", "All", "rights", "reserved", "present", "The", "and", "its", "other"];
 
     private readonly ReadOnlySpan<char> line;
-    private int position;
+    private readonly ReadOnlySpan<Range> tokens;
 
-    private CopyrightNoticeGrammar(ReadOnlySpan<char> line) => this.line = line;
+    private CopyrightNoticeGrammar(ReadOnlySpan<char> line, ReadOnlySpan<Range> tokens)
+    {
+        this.line = line;
+        this.tokens = tokens;
+    }
 
-    /// <summary>Tests whether the line, without its line break and without marks around it, is one notice.</summary>
+    /// <summary>Tests whether the line, without its line break, is one notice.</summary>
     public static bool IsNotice(ReadOnlySpan<char> line)
     {
-        var reader = new CopyrightNoticeGrammar(line);
-        if (!reader.ReadMark(out var isItemNumber)) return false;
-        if (reader.ReadYears())
-        {
-            reader.ReadHolder();
-        }
-        else if (isItemNumber || !reader.ReadProject())
-        {
-            return false;
-        }
-
-        reader.ReadReserved();
-        return reader.AtEnd;
+        Span<Range> tokens = stackalloc Range[MaximumTokens];
+        if (!TryReadTokens(line, tokens, out var count)) return false;
+        var ends = new CopyrightNoticeGrammar(line, tokens[..count]).CopyrightLine(1);
+        return (ends >> count & 1) != 0;
     }
 
-    private bool AtEnd
+    private ulong CopyrightLine(ulong from)
     {
-        get
+        var years = Years(Mark(from));
+        var ends = years | Holder(years) | Project(WordMark(from));
+        ends |= Word(ends, ".") | Word(ends, ",");
+        var reserved = Word(Word(Word(ends, "All"), "rights"), "reserved");
+        return ends | reserved | Word(reserved, ".");
+    }
+
+    private ulong Mark(ulong from) => WordMark(from) | Word(from, "(c)");
+
+    private ulong WordMark(ulong from)
+    {
+        var word = Word(from, "Copyright");
+        var sign = Word(from, "©");
+        return word | Word(word, "©") | Word(word, "(c)") | sign | Word(sign | Word(from, "(c)"), "Copyright");
+    }
+
+    private ulong Years(ulong from)
+    {
+        var ends = YearRange(from);
+        for (var added = ends; added != 0;)
         {
-            SkipSpaces();
-            return position == line.Length;
+            added = YearRange(Word(added, ",")) & ~ends;
+            ends |= added;
         }
+
+        return ends | Word(ends, ",");
     }
 
-    /// <summary>Mark = "Copyright" [ Sign ] | Sign [ "Copyright" ]. "(c)" alone can also number an item of a list.</summary>
-    private bool ReadMark(out bool isItemNumber)
+    private ulong YearRange(ulong from)
     {
-        var hasWord = ReadKeyword("Copyright");
-        var hasSign = ReadSymbol("©");
-        var hasLetter = !hasSign && ReadSymbol("(c)");
-        hasWord = hasWord || ((hasSign || hasLetter) && ReadKeyword("Copyright"));
-        isItemNumber = hasLetter && !hasWord;
-        return hasWord || hasSign || hasLetter;
+        var year = Year(from);
+        var dash = Word(year, "-") | Word(year, "–");
+        return year | dash | Year(dash) | Word(dash, "present");
     }
 
-    /// <summary>Years = YearRange { "," YearRange } [ "," ] and YearRange = Year [ "-" [ Year | "present" ] ].</summary>
-    private bool ReadYears()
+    private ulong Holder(ulong from)
     {
-        if (!ReadYear()) return false;
-        while (true)
+        var start = from | Word(from, "The");
+        var one = NameWord(start);
+        var two = NameWord(one);
+        var three = NameWord(two);
+        var any = one | two | three | NameWord(three);
+        var organization = OneOf(any | Word(any, ","), OrganizationWords, StringComparison.Ordinal);
+        var named = one | two | organization | Word(organization, ".");
+        return Project(from) | OneOf(any, RoleWords) | named | Further(named);
+    }
+
+    private ulong Project(ulong from) => OneOf(Identifier(Word(from, "The")), RoleWords);
+
+    private ulong Further(ulong from)
+    {
+        var and = Word(from, "and");
+        return OneOf(and | Word(and, "its") | Word(and, "the") | Word(and, "other"), FurtherWords);
+    }
+
+    private ulong Year(ulong from)
+    {
+        var ends = 0UL;
+        for (; TryTake(ref from, out var token, out var end);)
         {
-            if (ReadSymbol("-") || ReadSymbol("–"))
-            {
-                if (!ReadYear()) ReadKeyword("present");
-            }
-
-            if (!ReadSymbol(",") || !ReadYear()) return true;
+            if (StartsWithYear(token) && token.Length == 4) ends |= end;
         }
+
+        return ends;
     }
 
-    private bool ReadYear()
+    private ulong Identifier(ulong from)
     {
-        SkipSpaces();
-        var rest = line[position..];
-        if (rest.Length < 4 || !(rest.StartsWith("19") || rest.StartsWith("20")) || !char.IsAsciiDigit(rest[2]) || !char.IsAsciiDigit(rest[3])) return false;
-        if (rest.Length > 4 && SpdxLicenseTemplateProgram.IsWordPart(rest[4])) return false;
-        position += 4;
+        var ends = 0UL;
+        for (; TryTake(ref from, out var token, out var end);)
+        {
+            if (IsIdentifier(token)) ends |= end;
+        }
+
+        return ends;
+    }
+
+    private ulong NameWord(ulong from)
+    {
+        var ends = 0UL;
+        for (; TryTake(ref from, out var token, out var end);)
+        {
+            if (char.IsUpper(token[0]) && IsIdentifier(token)) ends |= end;
+        }
+
+        return ends;
+    }
+
+    private ulong Word(ulong from, string word)
+    {
+        var ends = 0UL;
+        for (; TryTake(ref from, out var token, out var end);)
+        {
+            if (token.Equals(word, StringComparison.OrdinalIgnoreCase)) ends |= end;
+        }
+
+        return ends;
+    }
+
+    private ulong OneOf(ulong from, string[] words, StringComparison comparison = StringComparison.OrdinalIgnoreCase)
+    {
+        var ends = 0UL;
+        for (; TryTake(ref from, out var token, out var end);)
+        {
+            if (IsOneOf(token, words, comparison)) ends |= end;
+        }
+
+        return ends;
+    }
+
+    /// <summary>Takes the first position out of a set, with the token that begins there and the position after it.</summary>
+    private bool TryTake(ref ulong positions, out ReadOnlySpan<char> token, out ulong end)
+    {
+        var position = BitOperations.TrailingZeroCount(positions);
+        positions &= positions - 1;
+        token = default;
+        end = 0;
+        if (position >= tokens.Length) return false;
+        token = line[tokens[position]];
+        end = 1UL << (position + 1);
         return true;
     }
 
-    /// <summary>Holder = Project | Group | Organization | PlainName, each with [ Further ]. Leaves the position when none is complete.</summary>
-    private void ReadHolder()
+    /// <summary>Tests for a word, and not a number, that no rule names and that does not name a license. Otherwise a part of another rule could pass for a name.</summary>
+    private static bool IsIdentifier(ReadOnlySpan<char> token)
+        => char.IsLetter(token[0]) && !token.StartsWith("licen", StringComparison.OrdinalIgnoreCase)
+        && !IsOneOf(token, OrganizationWords, StringComparison.Ordinal) && !IsOneOf(token, RoleWords) && !IsOneOf(token, FurtherWords) && !IsOneOf(token, OtherWords);
+
+    private static bool IsOneOf(ReadOnlySpan<char> token, string[] words, StringComparison comparison = StringComparison.OrdinalIgnoreCase)
     {
-        if (ReadProject()) return;
-        var start = position;
-        ReadKeyword("The");
-        var words = 0;
-        while (true)
+        foreach (var word in words)
         {
-            var before = position;
-            var followsComma = words != 0 && ReadSymbol(",");
-            var word = ReadWord();
-            if (words != 0 && IsOneOf(word, OrganizationWords, StringComparison.Ordinal))
-            {
-                ReadSymbol(".");
-                ReadFurther();
-                return;
-            }
-
-            if (words != 0 && !followsComma && IsOneOf(word, RoleWords, StringComparison.OrdinalIgnoreCase)) return;
-            if (followsComma || !IsNameWord(word) || words == MaximumNameWords)
-            {
-                position = before;
-                break;
-            }
-
-            words++;
+            if (token.Equals(word, comparison)) return true;
         }
 
-        if (words is 0 or > MaximumPlainNameWords) position = start;
-        else ReadFurther();
-    }
-
-    /// <summary>Project = "The" Identifier Role. Only here can a name be written without a capital, as in "The fast_float authors".</summary>
-    private bool ReadProject()
-    {
-        var start = position;
-        if (ReadKeyword("The") && ReadWord().Length != 0 && IsOneOf(ReadWord(), RoleWords, StringComparison.OrdinalIgnoreCase)) return true;
-        position = start;
         return false;
     }
 
-    /// <summary>Further = "and" [ "its" | "the" | "other" ] FurtherHolder.</summary>
-    private void ReadFurther()
+    /// <summary>Divides a line into years, words, the sign <c>(c)</c>, and single marks. Only whitespace is left out.</summary>
+    private static bool TryReadTokens(ReadOnlySpan<char> line, Span<Range> tokens, out int count)
     {
-        var start = position;
-        if (ReadKeyword("and"))
+        count = 0;
+        for (var start = 0; start < line.Length;)
         {
-            if (!ReadKeyword("its") && !ReadKeyword("the")) ReadKeyword("other");
-            if (IsOneOf(ReadWord(), FurtherHolders, StringComparison.OrdinalIgnoreCase)) return;
+            if (line[start] is ' ' or '\t')
+            {
+                start++;
+                continue;
+            }
+
+            if (count == tokens.Length) return false;
+            var length = TokenLength(line[start..]);
+            tokens[count++] = start..(start + length);
+            start += length;
         }
 
-        position = start;
-    }
-
-    /// <summary>Reserved = [ "." | "," ] [ "All rights reserved" [ "." ] ].</summary>
-    private void ReadReserved()
-    {
-        if (!ReadSymbol(".")) ReadSymbol(",");
-        if (ReadKeyword("All") && ReadKeyword("rights") && ReadKeyword("reserved")) ReadSymbol(".");
-    }
-
-    /// <summary>A word with a capital. One that names a license names no holder.</summary>
-    private static bool IsNameWord(ReadOnlySpan<char> word)
-        => word.Length != 0 && char.IsUpper(word[0]) && !word.StartsWith("licen", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>Reads letters and digits, and the marks that join them inside one word, as in "fast_float", "O'Brien" and "Determined.ai".</summary>
-    private ReadOnlySpan<char> ReadWord()
-    {
-        SkipSpaces();
-        var start = position;
-        while (position < line.Length)
-        {
-            if (!SpdxLicenseTemplateProgram.IsWordPart(line[position])
-                && !(position > start && line[position] is '.' or '-' or '_' or '\'' or '’' && position + 1 < line.Length && SpdxLicenseTemplateProgram.IsWordPart(line[position + 1]))) break;
-            position++;
-        }
-
-        return line[start..position];
-    }
-
-    private bool ReadKeyword(string keyword)
-    {
-        var start = position;
-        if (ReadWord().Equals(keyword, StringComparison.OrdinalIgnoreCase)) return true;
-        position = start;
-        return false;
-    }
-
-    private bool ReadSymbol(string symbol)
-    {
-        SkipSpaces();
-        if (!line[position..].StartsWith(symbol, StringComparison.OrdinalIgnoreCase)) return false;
-        position += symbol.Length;
         return true;
     }
 
-    private void SkipSpaces()
+    private static int TokenLength(ReadOnlySpan<char> rest)
     {
-        while (position < line.Length && line[position] is ' ' or '\t' or '\r') position++;
+        if (rest.StartsWith("(c)", StringComparison.OrdinalIgnoreCase)) return 3;
+        // "2013-2017" is two years, while the marks inside "fast_float", "O'Brien" and "Determined.ai" join one word.
+        if (StartsWithYear(rest) && (rest.Length == 4 || !SpdxLicenseTemplateProgram.IsWordPart(rest[4]))) return 4;
+        var length = 0;
+        while (length < rest.Length && (SpdxLicenseTemplateProgram.IsWordPart(rest[length])
+            || (length != 0 && rest[length] is '.' or '-' or '_' or '\'' or '’' && length + 1 < rest.Length && SpdxLicenseTemplateProgram.IsWordPart(rest[length + 1])))) length++;
+        return Math.Max(length, 1);
     }
 
-    private static bool IsOneOf(ReadOnlySpan<char> word, string[] words, StringComparison comparison)
-    {
-        foreach (var candidate in words)
-        {
-            if (word.Equals(candidate, comparison)) return true;
-        }
-
-        return false;
-    }
+    private static bool StartsWithYear(ReadOnlySpan<char> value)
+        => value.Length >= 4 && (value.StartsWith("19") || value.StartsWith("20")) && char.IsAsciiDigit(value[2]) && char.IsAsciiDigit(value[3]);
 }

@@ -86,6 +86,7 @@ internal static class UnresolvedMechanism
     {
         var strongest = UnconfirmedDocumentKind.NotMeasured;
         var places = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var document in UnconfirmedLicenseDocuments.Find(component))
         {
             if (document.Kind < strongest) strongest = document.Kind;
@@ -94,7 +95,7 @@ internal static class UnresolvedMechanism
             var place = evidence.PackageArtifact is { } artifact
                 ? $"{(artifact.Origin == PackageArtifactOrigin.RepositoryFile ? "repository: " : string.Empty)}{artifact.Path}{(artifact.Unexplained is { Line: > 0 } unexplained ? $":{unexplained.Line}" : string.Empty)}"
                 : evidence.DeclaredReference?.Value.ToString() ?? string.Empty;
-            if (place.Length != 0 && !places.Contains(place)) places.Add(place);
+            if (place.Length != 0 && seen.Add(place)) places.Add(place);
         }
 
         var reason = strongest switch

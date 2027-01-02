@@ -458,7 +458,7 @@ internal static class CheckRenderer
 
         if (readNoDocument)
         {
-            WriteUtf8(writer, "License check incomplete: the report holds no license document that Ol read, so --fail-on-unconfirmed has nothing to check."u8);
+            WriteUtf8(writer, "License check incomplete: no component in policy scope has a license document that Ol read, so --fail-on-unconfirmed has nothing to check."u8);
             WriteNewLine(writer);
             return;
         }
@@ -717,7 +717,7 @@ internal static class CheckRenderer
         }
         else if (readNoDocument)
         {
-            WriteMarkdownTextRow(writer, "Note"u8, "the report holds no license document that Ol read"u8);
+            WriteMarkdownTextRow(writer, "Note"u8, "no component in policy scope has a license document that Ol read"u8);
         }
         else if (!violations.IsEmpty && IsIncomplete(violations))
         {
@@ -1448,6 +1448,12 @@ internal static class CheckRenderer
     /// </remarks>
     private static ViolationRow ProjectViolation(in ScanComponent component, LicensePolicyViolationKind kind, string path)
     {
+        if (IsAboutDocuments(kind))
+        {
+            var (reason, documents) = UnresolvedMechanism.GetUnconfirmedDocuments(component);
+            return new ViolationRow(Tallied: true, NamedMechanism: true, reason, documents.Length == 0 ? "-" : documents, path);
+        }
+
         ProjectMechanism(component, kind, out var namedMechanism, out var mechanismKind);
         if (kind == LicensePolicyViolationKind.NotAllowed)
         {
@@ -1459,9 +1465,7 @@ internal static class CheckRenderer
             return new ViolationRow(Tallied: true, NamedMechanism: false, UnresolvedMechanismKind.None, "-", path);
         }
 
-        var reference = IsAboutDocuments(kind)
-            ? UnresolvedMechanism.GetUnconfirmedDocuments(component).Reference
-            : UnresolvedMechanism.GetReference(component, mechanismKind);
+        var reference = UnresolvedMechanism.GetReference(component, mechanismKind);
         return new ViolationRow(Tallied: true, NamedMechanism: true, mechanismKind, reference.Length == 0 ? "-" : reference, path);
     }
 
@@ -1594,7 +1598,7 @@ internal static class CheckRenderer
         }
         else if (readNoDocument)
         {
-            WriteUtf8(writer, "⚠️ **inconclusive** — the report holds no license document that Ol read."u8);
+            WriteUtf8(writer, "⚠️ **inconclusive** — no component in policy scope has a license document that Ol read."u8);
         }
         else if (!violations.IsEmpty && IsIncomplete(violations))
         {

@@ -310,6 +310,72 @@ public sealed class UnconfirmedLicenseDocumentTests
         }
     }
 
+    /// <summary>A report that lost one field must not pass, not even after the baseline is updated from it.</summary>
+    /// <remarks>A claim or a list of claims that is absent as a whole looks like a report that never held it, so only fields inside a claim are removed, and not its evidence as a whole.</remarks>
+    [Test]
+    public async Task ReadReport_MissingField_NeverHidesADocumentThatCannotBeAccepted()
+    {
+        var unread = Declared("Custom Terms") with { Evidence = new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.Location, Utf8Slice.FromString("https://example.com/terms"))) };
+        ScanComponent[] components =
+        [
+            Component(unread, Declared("MIT"), Document("MIT", Explained)) with { License = Utf8Slice.FromString("MIT"), Status = LicenseStatus.Matched },
+            Component(Declared("MIT"), unread, Document("MIT", Explained)) with { License = Utf8Slice.FromString("MIT"), Status = LicenseStatus.Matched },
+            Component(unread) with { Status = LicenseStatus.Unknown },
+            Component(unread, Unidentified()) with { Status = LicenseStatus.Unknown },
+        ];
+        var failures = new List<string>();
+        foreach (var component in components)
+        {
+            var source = CreateReport(component).ToJsonString();
+            await Assert.That(PassesAfterUpdate(source)).IsFalse();
+            var paths = Fields(JsonNode.Parse(source)!["components"]![0]!["licenseCandidates"]!).ToArray();
+            await Assert.That(paths.Length).IsGreaterThan(8);
+            foreach (var (parent, name) in paths)
+            {
+                var report = JsonNode.Parse(source)!;
+                var owner = Fields(report["components"]![0]!["licenseCandidates"]!).First(field => field.Parent.GetPath() == parent.GetPath() && field.Name == name).Parent;
+                owner.Remove(name);
+                if (PassesAfterUpdate(report.ToJsonString())) failures.Add($"{parent.GetPath()}.{name}");
+            }
+        }
+
+        await Assert.That(failures).IsEmpty();
+
+        static bool PassesAfterUpdate(string report)
+        {
+            if (!ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report), out var read, out _)) return false;
+            var baseline = LicenseBaseline.FromEntries(LicenseBaseline.CreateEntries(read.Components, Policy()));
+            return Policy().Evaluate(read.Components, baseline, out _).Length == 0;
+        }
+
+        static IEnumerable<(JsonObject Parent, string Name)> Fields(JsonNode node)
+        {
+            if (node is JsonArray array)
+            {
+                foreach (var item in array) if (item is not null) foreach (var field in Fields(item)) yield return field;
+            }
+            else if (node is JsonObject value)
+            {
+                foreach (var pair in value.ToArray())
+                {
+                    // A claim can have no evidence, so one that lost it looks like one that never had any.
+                    if (pair.Key != "evidence") yield return (value, pair.Key);
+                    if (pair.Value is not null) foreach (var field in Fields(pair.Value)) yield return field;
+                }
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("x")]
+    [Arguments("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [Arguments("gaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    public async Task Baseline_DocumentWithoutAUsableHash_IsNotRecorded(string hash)
+    {
+        await Assert.That(LicenseBaseline.CreateEntries([Component(Declared("MIT"), Unidentified(hash: hash))], Policy())).IsEmpty();
+        await Assert.That(LicenseBaseline.CreateEntries([Component(Declared("MIT"), Unidentified(hash: Hash.ToUpperInvariant()))], Policy()).Length).IsEqualTo(1);
+    }
+
     [Test]
     public async Task Check_FailOnUnconfirmed_StopsUntilTheDocumentsAreAccepted()
     {
@@ -361,13 +427,38 @@ public sealed class UnconfirmedLicenseDocumentTests
             await Assert.That(unmeasured.ExitCode).IsEqualTo(3).Because(unmeasured.Stdout);
             await Assert.That(Rows(unmeasured.Stdout)).Contains("plain|1.0.0|npm|pkg:npm/plain@1.0.0|MIT|license document was not measured|license_text_not_measured|LICENSE|-");
 
+            // With the only components that have a document excluded, the report still holds documents, and the result says which is missing.
+            var scoped = await CheckAsync(olderReport.Replace("older", "report"), "--fail-on-unconfirmed", "--exclude-packages", "pkg:npm/plain,pkg:npm/added,pkg:npm/other");
+            await Assert.That(scoped.ExitCode).IsEqualTo(3).Because(scoped.Stdout);
+            await Assert.That(scoped.Stdout).Contains("no component in policy scope has a license document that Ol read");
+            // Excluding everything is a statement of scope by the caller and passes, as it does without the option.
+            var nothing = await CheckAsync(report, "--fail-on-unconfirmed", "--exclude-packages", "pkg:npm/");
+            await Assert.That(nothing.ExitCode).IsEqualTo(0).Because(nothing.Stdout);
+            await Assert.That(nothing.Stdout).Contains("License check passed: 0 components satisfy the allow-list.");
+
+            // A claim without its source, or a declared reference without its kind, is not a report Ol wrote.
+            foreach (var field in new[] { "source", "declaredLicenseReferenceKind" })
+            {
+                var damaged = JsonNode.Parse(File.ReadAllText(report))!;
+                var first = damaged["components"]!.AsArray().First(component => component!["name"]!.GetValue<string>() == "other")!["licenseCandidates"]![0]!.AsObject();
+                first["evidence"]!["declaredLicenseReferenceKind"] = "location";
+                first["evidence"]!["declaredLicenseReference"] = "https://example.com/terms";
+                (field == "source" ? first : first["evidence"]!.AsObject()).Remove(field);
+                var damagedReport = Path.Combine(directory, "damaged.json");
+                File.WriteAllText(damagedReport, damaged.ToJsonString());
+                var rejected = await CheckAsync(damagedReport, "--fail-on-unconfirmed", "--baseline", Path.Combine(directory, "damaged-baseline.json"), "--update-baseline");
+                await Assert.That(rejected.ExitCode).IsEqualTo(1).Because(rejected.Stdout);
+                await Assert.That(rejected.Stderr).Contains("license candidate");
+                await Assert.That(File.Exists(Path.Combine(directory, "damaged-baseline.json"))).IsFalse();
+            }
+
             // So is one for which ol read no document at all.
             await ScanAsync("--no-external-evidence");
             var unread = await CheckAsync(report, "--fail-on-unconfirmed", "--sarif", sarif);
             var unreadMarkdown = await CheckAsync(report, "--fail-on-unconfirmed", "--format", "markdown");
             await Assert.That(unread.ExitCode).IsEqualTo(3).Because(unread.Stdout);
             await Assert.That(unread.Stdout).Contains("Without a license document that Ol read: 4 components.");
-            await Assert.That(unread.Stdout).Contains("License check incomplete: the report holds no license document that Ol read");
+            await Assert.That(unread.Stdout).Contains("License check incomplete: no component in policy scope has a license document that Ol read");
             await Assert.That(unread.Stdout).DoesNotContain("License check passed");
             await Assert.That(JsonNode.Parse(File.ReadAllText(sarif))!["runs"]![0]!["properties"]!["inconclusive"]!["reason"]!.GetValue<string>()).IsEqualTo("no_license_document_read");
             await Assert.That(unreadMarkdown.ExitCode).IsEqualTo(3);

@@ -253,7 +253,7 @@ public sealed class LicenseAllowPolicy
     /// Only once the license itself is acceptable, so a rejected license is reported as that and not as a document
     /// to review. <paramref name="usage"/> decides whether the development allow-list applies, as it does when the
     /// component is evaluated. A document that was not measured is excluded because scanning again answers the
-    /// question, and one the scan did not read or that has no content hash because nobody saw what it says and a
+    /// question, and one the scan did not read or that has no SHA-256 content hash because nobody saw what it says and a
     /// later change to it would go unnoticed.
     /// </remarks>
     public bool CanAcknowledgeDocuments(in ScanComponent component, DependencyUsage usage = DependencyUsage.Unknown)
@@ -267,11 +267,14 @@ public sealed class LicenseAllowPolicy
         foreach (var document in documents)
         {
             if (document.Kind == UnconfirmedDocumentKind.NotMeasured) return false;
-            if (component.GetCandidate(document.CandidateIndex).Evidence.PackageArtifact is not { ContentSha256.Length: > 0 }) return false;
+            if (component.GetCandidate(document.CandidateIndex).Evidence.PackageArtifact is not { } artifact || !IsSha256(artifact.ContentSha256)) return false;
         }
 
         return !documents.IsEmpty;
     }
+
+    private static bool IsSha256(ReadOnlySpan<char> value)
+        => value.Length == 64 && !value.ContainsAnyExcept("0123456789abcdefABCDEF");
 
     /// <summary>Reports whether the allow-list that applies to this usage admits the license.</summary>
     private bool IsLicenseAcceptable(in ScanComponent component, DependencyUsage usage)

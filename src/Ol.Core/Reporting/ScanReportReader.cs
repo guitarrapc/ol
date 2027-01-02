@@ -882,6 +882,23 @@ public static class ScanReportReader
             return false;
         }
 
+        // Ol writes the source of every claim, and a declared reference as a kind with a value. A claim without its
+        // source would also hide every claim after it, and a reference without its kind would stop being a reference.
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Source == LicenseCandidateSource.None)
+            {
+                error = "A license candidate of a report component is missing source.";
+                return false;
+            }
+
+            if (candidate.Evidence.DeclaredReference is { Kind: DeclaredLicenseReferenceKind.None })
+            {
+                error = "A license candidate of a report component states a declared license reference without both its kind and its value.";
+                return false;
+            }
+        }
+
         // "-" is the human-readable placeholder written for an absent license value.
         var displayLicense = license is "-" ? string.Empty : license;
         component = new ScanComponent(
@@ -990,6 +1007,7 @@ public static class ScanReportReader
         var documentOrigin = PackageArtifactOrigin.Package;
         UnexplainedLicenseText? documentUnexplained = null;
         var declared = false;
+        var declaredValueSeen = false;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
@@ -1004,7 +1022,11 @@ public static class ScanReportReader
                     _ => DeclaredLicenseReferenceKind.ArtifactPath,
                 };
             }
-            else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
+            else if (reader.ValueTextEquals("declaredLicenseReference"u8))
+            {
+                declaredValueSeen = true;
+                declaredValue = ReadString(ref reader);
+            }
             else if (reader.ValueTextEquals("field"u8)) field = ParseSbomField(ReadString(ref reader));
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
             else if (reader.ValueTextEquals("path"u8)) documentPath = ReadString(ref reader);
@@ -1032,7 +1054,8 @@ public static class ScanReportReader
             kind,
             SbomField: kind == LicenseEvidenceKind.Sbom ? field : SbomLicenseField.None,
             SourceRepository: sourceRepository,
-            DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
+            // One half without the other is kept as a reference of no kind, which the component reader rejects.
+            DeclaredReference: declared || declaredValueSeen ? new DeclaredLicenseReference(declared && declaredValueSeen ? declaredKind : DeclaredLicenseReferenceKind.None, Utf8Slice.FromString(declaredValue)) : null,
             PackageArtifact: packageArtifact);
     }
 

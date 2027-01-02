@@ -63,7 +63,7 @@ The collected evidence resolves one SPDX license expression, and no identified e
 
 Every component in policy scope satisfies the policy, or a [baseline](cli.md#contract-policy-baseline) acknowledges it. Excluded components and those a [narrowed report](cli.md#contract-policy-filtered-report) does not hold are outside the scope.
 
-When the policy requires unconfirmed items to be resolved ([`--fail-on-unconfirmed`](cli.md#contract-check-fail-on-unconfirmed)), the report must also show that Ol looked for them and that none is left unresolved or unacknowledged. A component without any document has none; `check` states how many there are. A report that cannot show that the check was made does not pass, because missing information is not a count of zero.
+When the policy requires unconfirmed items to be resolved ([`--fail-on-unconfirmed`](cli.md#contract-check-fail-on-unconfirmed)), the report must also show that Ol looked for them and that none is left unresolved or unacknowledged. A component without any document has none; `check` states how many there are. A scope from which the caller excluded every component passes, as it does without the option. A report that cannot show that the check was made does not pass, because missing information is not a count of zero.
 
 Exit code `0` does not show that uncollected evidence does not exist, and it is not a statement of legal compliance.
 

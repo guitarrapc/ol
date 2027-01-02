@@ -400,10 +400,12 @@ public sealed class SpdxLicenseTextMatcher
     {
         var patternIndex = FindPattern(licenseId);
         if (patternIndex < 0 || !SpdxLicenseTextNotices.TryRemove(text, foldedText, words, patterns[patternIndex].GetOptionalText(templateBytes), out var rest)) return false;
+        var document = text.ToArray();
+        SpdxLicenseTextPresentation.EraseDividedComments(document, rest);
         var resolved = string.Empty;
         var resolvedKind = SpdxLicenseTextMatchKind.None;
         UnexplainedLicenseText? none = null;
-        if (!TryMatchTemplatesAndUrls(text[rest], explain: false, removesNotices: false, ref resolved, ref resolvedKind, ref none)) return false;
+        if (!TryMatchTemplatesAndUrls(document.AsSpan()[rest], explain: false, removesNotices: false, ref resolved, ref resolvedKind, ref none)) return false;
         if (resolvedKind is not (SpdxLicenseTextMatchKind.Template or SpdxLicenseTextMatchKind.SharedTemplate) || !resolved.Split("; ").Contains(licenseId)) return false;
         licenseId = resolved;
         kind = resolvedKind;

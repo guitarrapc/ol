@@ -199,6 +199,51 @@ public sealed class LicenseTextWithNoticesTests
         await Assert.That(Identify(string.Format(null, document, Apache))).IsEqualTo("Apache-2.0 FailedText ");
     }
 
+    /// <summary>Combines each way to write a comment with each place of a notice, inside and outside the comment.</summary>
+    [Test]
+    [Arguments("Apache-2.0")]
+    [Arguments("Unlicense")]
+    public async Task Identify_NoticesAndCommentMarks_ResolveInEveryCombination(string licenseId)
+    {
+        const string Notice = "Copyright 2024 Example";
+        const string Terms = "Commercial use is prohibited.";
+        var body = licenseId == "Apache-2.0" ? Apache : SpdxLicenseTextMatcherTests.RenderTemplate(
+            SpdxLicenseTextMatcherTests.ReadBundledTemplates().Single(template => template.LicenseId == licenseId).Template, keepOptional: true, static () => false);
+        (string Open, string Line, string Close)[] comments = [("", "", ""), ("/*", " * ", " */"), ("/**", " * ", " **/"), ("/*****", " * ", " *****/"), ("", "// ", ""), ("", "# ", ""), ("", "; ", ""), ("", "-- ", ""), ("", "* ", "")];
+        var failed = new List<string>();
+        foreach (var comment in comments)
+        {
+            Check("nothing", Comment(body));
+            Check("inside, before", Comment($"{Notice}\n\n{body}"));
+            Check("inside, after", Comment($"{body}\n\n{Notice}"));
+            Check("inside, both", Comment($"{Notice}\n\n{body}\n\n{Notice}"));
+            Check("outside, before", $"{Notice}\n\n{Comment(body)}");
+            Check("outside, after", $"{Comment(body)}\n\n{Notice}");
+            Check("outside, both", $"{Notice}\n\n{Comment(body)}\n\n{Notice}");
+            Check("own comment, before", $"{Comment(Notice)}\n\n{body}");
+            Check("own comment, after", $"{body}\n\n{Comment(Notice)}");
+            Check("two comments, before", $"{Comment(Notice)}\n\n{Comment(body)}");
+            Check("two comments, after", $"{Comment(body)}\n\n{Comment(Notice)}");
+            Check("inside before, outside after", $"{Comment($"{Notice}\n\n{body}")}\n\n{Notice}");
+            Check("outside before, inside after", $"{Notice}\n\n{Comment($"{body}\n\n{Notice}")}");
+
+            void Check(string place, string document)
+            {
+                if (Identify(document) != $"{licenseId} Template 0") failed.Add($"{comment} {place}: {Identify(document)}");
+                var changed = document.Replace(Notice, Terms, StringComparison.Ordinal);
+                if (changed != document && Identify(changed).Contains("Template", StringComparison.Ordinal)) failed.Add($"{comment} {place}, with terms: {Identify(changed)}");
+            }
+
+            string Comment(string value)
+            {
+                var lines = string.Join('\n', value.ReplaceLineEndings("\n").Split('\n').Select(line => (comment.Line + line).TrimEnd()));
+                return $"{comment.Open}\n{lines}\n{comment.Close}".Trim('\n');
+            }
+        }
+
+        await Assert.That(string.Join('\n', failed)).IsEqualTo("");
+    }
+
     [Test]
     public async Task Identify_NoticeInsideTheText_ResolvesNothing()
     {

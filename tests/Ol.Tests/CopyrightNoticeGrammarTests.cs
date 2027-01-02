@@ -199,6 +199,17 @@ public sealed class CopyrightNoticeGrammarTests
         }
     }
 
+    /// <summary>A position is one bit of 64, so 63 words and marks use the last one.</summary>
+    [Test]
+    public async Task IsNotice_LineAtTheLimitOfItsLength_IsReadUpTo63WordsAndMarks()
+    {
+        var sixtyTwo = "Copyright " + string.Join(',', Enumerable.Range(1990, 31));
+
+        await Assert.That(CopyrightNoticeGrammar.IsNotice(sixtyTwo)).IsTrue();
+        await Assert.That(CopyrightNoticeGrammar.IsNotice(sixtyTwo + " Example")).IsTrue();
+        await Assert.That(CopyrightNoticeGrammar.IsNotice(sixtyTwo + " Example Doe")).IsFalse();
+    }
+
     /// <summary>Records the known limit: the grammar reads forms and not meanings, and one or two words with capitals are a name.</summary>
     [Test]
     [Arguments("Copyright 2024 Noncommercial Only")]

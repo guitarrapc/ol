@@ -423,9 +423,11 @@ Further       = "and", [ "its" | "the" | "other" ], ( "Authors" | "Contributors"
 - A holder that no `Role` or `Organization` shows to be one has at most two words. Three are enough for a condition such as `COMMERCIAL USE PROHIBITED`.
 - A line of more than 63 words and marks is not read.
 
-**When a position is fixed.** Reading a rule fixes nothing. Every rule returns all positions at which it can end, and a line is a notice only when the end of the line is one of them. So an optional part that is there only in part, as in `Example. All rights`, refuses the line, and no rule takes words that a later rule needs. A test reads the grammar from this document and compares it with the code for every short sequence of its words.
+**When a position is fixed.** Reading a rule fixes nothing. Every rule returns all positions at which it can end, and a line is a notice only when the end of the line is one of them. So an optional part that is there only in part, as in `Example. All rights`, refuses the line, and no rule takes words that a later rule needs. A test reads the grammar from this document and compares it with the code for every sequence of up to four words and marks from a set of 19, after each of four beginnings. The set does not hold every quoted word, so another test puts each of them into eight fixed lines.
 
 **Where a part begins and ends.** Each character belongs to one part of the document. A line with a word belongs to the notice or the text that the word belongs to, up to the line break. When a sentence ends inside a line, only the marks that touch its last word belong to it. Lines without a word between two parts may hold only decoration, such as `----`. A mark in front of a notice, such as `©`, therefore never belongs to the notice above it.
+
+The two marks of a block comment stay together. When what is left begins or ends inside a comment, all marks of that comment are erased, as they are for a comment around a whole document. Otherwise `/*` would stay without its `*/`, and the answer would depend on which end has the notice.
 
 The grammar is closed: a form that is missing costs an answer and accepts nothing wrong. Before adding one, show which real files need it and which conditions it would also accept.
 

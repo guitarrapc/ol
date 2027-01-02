@@ -139,9 +139,9 @@ Today a `matched` component has one resolved expression, and an unidentified doc
 
 | Gap | Current behavior |
 |---|---|
-| A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves with any other words in it, except a [passage of another license](spdx.md#contract-spdx-license-text-single-answer). A document that holds the whole text and [adds only notices](spdx.md#contract-spdx-license-text-with-notices) resolves by its text |
+| A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves with any other words in it, except a [passage of another license](spdx.md#contract-spdx-license-text-single-answer). A document that matches once the [notices around its text](spdx.md#contract-spdx-license-text-with-notices) are removed resolves by its text |
 | Unexplained text does not prevent `matched` | Terms before the MIT text are reported, and the document still resolves `MIT` alone. In the sample below, 48 of 1,288 package versions without a declaration ship such a document |
-| Some conditions count as explained | One inside a [copyright line or in the place of a name](spdx.md#contract-spdx-license-text-unexplained) is not reported. One that reads as a name also does not stop a document that holds the whole text from [resolving](spdx.md#contract-spdx-license-text-with-notices) |
+| Some conditions count as explained | One inside a [copyright line or in the place of a name](spdx.md#contract-spdx-license-text-unexplained) is not reported. One that reads as part of a name in a copyright line also does not stop a whole license text from [resolving](spdx.md#contract-spdx-license-text-with-notices) |
 | Licenses in an unidentified document are not recorded | The MIT text with a sentence after it is an unidentified document, and the report does not name MIT |
 | Known additional terms are not recognized | They are ordinary text |
 | No policy requires unconfirmed items to be resolved | `check` prints how many components have an unidentified document or unexplained text |

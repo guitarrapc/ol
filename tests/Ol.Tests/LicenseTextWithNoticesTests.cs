@@ -40,13 +40,13 @@ public sealed class LicenseTextWithNoticesTests
     [Arguments("Copyright 2021 The fast_float authors")]
     [Arguments("Copyright 2018- The Hugging Face team. All rights reserved.")]
     [Arguments("Copyright 2019, 2020 OCI Contributors\nCopyright 2016 Docker, Inc.")]
-    [Arguments("Copyright (c) 2017-present PyO3 Project and Contributors. https://github.com/PyO3")]
-    [Arguments("Apache License 2.0")]
+    [Arguments("Copyright (c) 2017-present PyO3 Project and Contributors.")]
+    [Arguments("© 2024 Example Inc. and its affiliates")]
     public async Task Identify_NoticesAroundTheWholeText_ResolveTheLicense(string notice)
     {
         string[] documents =
         [
-            $"{notice}\n\n{Apache}", $"{Apache}\n\n{notice}", $"{Terms}\n\n{notice}\n\n{License}", $"{notice}\n\n{License}\n\n{Apache}", $"{notice}\n\n{Terms.Replace("http://", "https://", StringComparison.Ordinal)}\n\n{License}",
+            $"{notice}\n\n{Apache}", $"{Apache}\n\n{notice}", $"{Terms}\n\n{notice}\n\n{License}", $"{notice}\n\n{License}\n\n{Apache}", $"{Terms}\n\n{notice}\n\n{License.ReplaceLineEndings(" ")}", $"{notice}\n\n{Terms.Replace("http://", "https://", StringComparison.Ordinal)}\n\n{License}",
         ];
         foreach (var document in documents)
         {
@@ -77,6 +77,19 @@ public sealed class LicenseTextWithNoticesTests
     [Arguments("商用利用は禁止です。")]
     [Arguments("Copyright 2024 Example。商用利用は禁止です")]
     [Arguments("Additional terms: https://example.com/terms")]
+    [Arguments("https://example.com/terms")]
+    [Arguments("Licensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file.")]
+    [Arguments("Licensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file except in compliance with the License. Commercial use is prohibited.")]
+    [Arguments("Unless required by applicable law or agreed to in writing, software\ndistributed under the License is distributed on an \"AS IS\" BASIS.")]
+    [Arguments("This software is licensed under the Expat License.")]
+    [Arguments("This is a modified version of the license")]
+    [Arguments("Copyright 2024 Example, MIT License")]
+    [Arguments("(c) No Commercial Use")]
+    [Arguments("© COMMERCIAL USE PROHIBITED")]
+    [Arguments("Copyright (c) No Commercial Use")]
+    [Arguments("Copyright 2024 Example. COMMERCIAL USE PROHIBITED")]
+    [Arguments("Copyright 2024 Example. All rights reserved. No Commercial Use")]
+    [Arguments("Copyright 2024 Example: No Commercial Use")]
     public async Task Identify_TermsAroundTheWholeText_ResolveNothing(string terms)
     {
         string[] documents =
@@ -88,6 +101,20 @@ public sealed class LicenseTextWithNoticesTests
         {
             await Assert.That(Identify(document)).IsEqualTo("Apache-2.0 FailedText ").Because(document[..40]);
         }
+    }
+
+    [Test]
+    public async Task Identify_NoticeCutAfterAnyWord_ResolvesOnlyAtTheEndOfASentenceOrParagraph()
+    {
+        var resolved = new List<string>();
+        for (var length = 1; length <= License.Length; length++)
+        {
+            if (length != License.Length && !char.IsWhiteSpace(License[length])) continue;
+            // The whole notice in front lets the document name its license by URL wherever the second one is cut.
+            if (Identify($"{License}\n\n{Terms}\n\n{License[..length]}") == "Apache-2.0 Template 0") resolved.Add(License[..length].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[^1]);
+        }
+
+        await Assert.That(string.Join(' ', resolved.Distinct())).IsEqualTo("License. at https://www.apache.org/licenses/LICENSE-2.0 implied.");
     }
 
     [Test]
@@ -118,6 +145,8 @@ public sealed class LicenseTextWithNoticesTests
     [Test]
     [Arguments("a_")]
     [Arguments("Copyright 2024 Example. ")]
+    [Arguments("Copyright 2024 Example\n")]
+    [Arguments("See the License for the specific language governing permissions and limitations under the License.\n")]
     [Arguments("You may not use this file except in compliance with the License. ")]
     public async Task Identify_LongDocument_IsReadInLinearTime(string repeated)
     {
@@ -125,6 +154,19 @@ public sealed class LicenseTextWithNoticesTests
         Identify($"{Terms}\n\nCopyright 2024 {string.Concat(Enumerable.Repeat(repeated, 800_000 / repeated.Length))}");
 
         await Assert.That(watch.Elapsed).IsLessThan(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("Copyright 2024 Example\n\n")]
+    public async Task Identify_NoticesAroundASharedText_KeepEveryLicense(string notice)
+    {
+        var text = string.Join(' ', Enumerable.Range(0, 40).Select(static number => $"word{number}")) + " https://example.com/a";
+        var index = new SpdxLicenseIndex(["A", "B"], [], [], ["First", "Second"], ["https://example.com/a"], ["A"]);
+        var matcher = new SpdxLicenseTextMatcher("test", [new SpdxLicenseTextTemplate("A", text), new SpdxLicenseTextTemplate("B", text)], licenseIndex: index);
+
+        await Assert.That(matcher.TryIdentify(Encoding.UTF8.GetBytes(notice + text), out var ids, out var kind)).IsTrue();
+        await Assert.That($"{ids} {kind}").IsEqualTo("A; B SharedTemplate");
     }
 
     private static string Identify(string document)

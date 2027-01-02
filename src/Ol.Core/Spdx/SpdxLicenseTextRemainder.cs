@@ -8,8 +8,8 @@ namespace Ol.Core.Spdx;
 /// <remarks>
 /// A word is license text when it belongs to a run of <see cref="SpdxLicenseTextPassages.OwnLength"/> words that the
 /// template has. The other words are explained line by line: a title of the license, a copyright notice, an address,
-/// or a name between two parts of the license text. Everything else is unexplained, wherever it stands.
-/// <see cref="Measure"/> only reports these words. <see cref="HoldsOnlyNotices"/> decides whether a document resolves.
+/// or a name between two parts of the license text. Everything else is unexplained, wherever it stands. Nothing here
+/// decides what the document resolves.
 /// </remarks>
 internal static class SpdxLicenseTextRemainder
 {
@@ -28,7 +28,7 @@ internal static class SpdxLicenseTextRemainder
     private static readonly string[] TitleWords =
     [
         "a", "the", "this", "is", "software", "released", "distributed", "licensed", "available", "under", "terms", "of",
-        "license", "licence", "version", "text", "expat", "new", "revised", "modified", "simplified", "clause", "osi", "open", "source", "initiative",
+        "license", "licence", "version", "text", "clause", "osi", "open", "source", "initiative",
         "spdx", "identifier",
     ];
 
@@ -39,7 +39,7 @@ internal static class SpdxLicenseTextRemainder
     private static readonly string[] NameWords =
     [
         "and", "or", "et", "de", "del", "der", "van", "von", "du", "da", "di", "dos", "la", "le", "el", "al", "bin", "ten", "dba", "aka", "the", "of", "to", "for", "project", "present",
-        "by", "team", "authors", "contributors", "others", "other", "its", "affiliates", "licensors", "subsidiaries", "individual",
+        "by", "authors", "contributors", "others", "other", "its", "affiliates", "licensors", "subsidiaries", "individual",
     ];
 
     /// <summary>Creates the words that a line of a title may hold, for one license.</summary>
@@ -48,6 +48,9 @@ internal static class SpdxLicenseTextRemainder
         var title = new HashSet<string>(TitleWords, StringComparer.OrdinalIgnoreCase);
         Add(title, licenseId);
         Add(title, licenseName);
+        // Other names of one license would name a second license in the title of any other.
+        if (licenseId == "MIT") Add(title, "Expat");
+        if (licenseId.StartsWith("BSD-", StringComparison.Ordinal)) Add(title, "New Revised Modified Simplified");
         return title;
 
         static void Add(HashSet<string> title, string value)
@@ -103,44 +106,6 @@ internal static class SpdxLicenseTextRemainder
         }
     }
 
-    /// <summary>Tests whether a document that holds the whole license text adds only the license's own notice, copyright notices, titles and addresses.</summary>
-    /// <remarks>
-    /// <see cref="Measure"/> tells a reader where to look, and may miss a condition. This result lets the document resolve its
-    /// license, so it is stricter: words of the template count only in a passage of <see cref="SpdxLicenseTextPassages.PassageLength"/>,
-    /// because "You may not use this file" is also part of a longer sentence of Apache-2.0. Every word of a copyright notice has to be
-    /// one that can belong to a name, and nothing between two parts of the license text is taken for a name.
-    /// </remarks>
-    public static bool HoldsOnlyNotices(ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, HashSet<string> title)
-    {
-        var count = wordBounds.Length / 2;
-        var rented = ArrayPool<bool>.Shared.Rent(count);
-        try
-        {
-            var isOwn = rented.AsSpan(0, count);
-            SpdxLicenseTextPassages.MarkRuns(foldedText, wordBounds, own, isOwn, SpdxLicenseTextPassages.PassageLength);
-            var document = new Document(text, wordBounds, title, readsWholeNotice: true);
-            for (var start = 0; start < count;)
-            {
-                if (isOwn[start])
-                {
-                    start++;
-                    continue;
-                }
-
-                var end = start + 1;
-                while (end < count && !isOwn[end] && !document.BreaksLine(end)) end++;
-                if (!document.IsTitle(start, end) && !document.IsNotice(start, end)) return false;
-                start = end;
-            }
-
-            return true;
-        }
-        finally
-        {
-            ArrayPool<bool>.Shared.Return(rented);
-        }
-    }
-
     /// <summary>Counts the unexplained words in a gap between two parts of the license text, or before or after all of it.</summary>
     private static int MeasureGap(ref Document document, int start, int end, out int first)
     {
@@ -167,12 +132,11 @@ internal static class SpdxLicenseTextRemainder
         return isName && unexplained <= MaximumNameWords ? 0 : unexplained;
     }
 
-    private ref struct Document(ReadOnlySpan<char> text, ReadOnlySpan<int> bounds, HashSet<string> title, bool readsWholeNotice = false)
+    private ref struct Document(ReadOnlySpan<char> text, ReadOnlySpan<int> bounds, HashSet<string> title)
     {
         private readonly ReadOnlySpan<char> text = text;
         private readonly ReadOnlySpan<int> bounds = bounds;
         private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> title = title.GetAlternateLookup<ReadOnlySpan<char>>();
-        private readonly bool readsWholeNotice = readsWholeNotice;
 
         // The address that was read last. License text inside an address splits its words into many gaps, and reading
         // it again for each of them would take a time that grows with the square of its length.
@@ -226,7 +190,7 @@ internal static class SpdxLicenseTextRemainder
             while (start < end)
             {
                 var sentenceEnd = FindSentenceEnd(start, end);
-                if (!(continuesNotice && (!readsWholeNotice || HoldsOnlyNames(start, sentenceEnd)) || IsTitle(start, sentenceEnd) || IsNoticeSentence(start, sentenceEnd))) return false;
+                if (!(continuesNotice || IsTitle(start, sentenceEnd) || IsNoticeSentence(start, sentenceEnd))) return false;
                 continuesNotice = false;
                 start = sentenceEnd;
             }
@@ -254,7 +218,6 @@ internal static class SpdxLicenseTextRemainder
             var isListItem = Is(mark, "c");
             var name = mark;
             while (name < end && (Is(name, "copyright") || Is(name, "copr") || Is(name, "c"))) name++;
-            if (readsWholeNotice) return name != end && HoldsOnlyNames(name, end - name >= 3 && IsReserved(end - 3, end) ? end - 3 : end);
             // "Copyright (c)" and "Copyright ©" begin no sentence, so any name can follow.
             if (!isListItem && (name - mark > 1 || (name != mark && name < end && IsMark(name)))) return true;
             if (name == end) return false;

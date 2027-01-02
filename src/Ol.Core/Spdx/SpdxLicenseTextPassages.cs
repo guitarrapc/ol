@@ -18,7 +18,8 @@ internal static class SpdxLicenseTextPassages
     /// <summary>The number of consecutive words that tie document words to the matched template.</summary>
     public const int OwnLength = 5;
 
-    private const ulong Multiplier = 0x9E3779B97F4A7C15;
+    /// <summary>The factor by which every word of a run enters its hash.</summary>
+    public const ulong Multiplier = 0x9E3779B97F4A7C15;
 
     /// <summary>The distance between the runs every document is tested for.</summary>
     /// <remarks>A passage holds <c>PassageLength - OwnLength + 1</c> runs, so one of them starts at a multiple of that number.</remarks>
@@ -57,6 +58,14 @@ internal static class SpdxLicenseTextPassages
     {
         var index = 0;
         while (TryReadWord(text, ref index, out var word)) words.Add(word);
+    }
+
+    /// <summary>Hashes consecutive words, given as <see cref="AddWords"/> adds them.</summary>
+    public static ulong Hash(ReadOnlySpan<ulong> words)
+    {
+        var hash = 0UL;
+        foreach (var word in words) hash = (hash * Multiplier) + word;
+        return hash;
     }
 
     /// <summary>Creates an empty set of run hashes.</summary>
@@ -184,15 +193,12 @@ internal static class SpdxLicenseTextPassages
     /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
     /// <param name="own">The template's runs, as <see cref="AddRuns"/> stores them.</param>
     /// <param name="marks">The result, with one entry per word.</param>
-    /// <param name="length">The number of consecutive words that have to belong to such runs, each beginning one word after the other.</param>
-    public static void MarkRuns(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Span<bool> marks, int length = OwnLength)
+    public static void MarkRuns(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Span<bool> marks)
     {
         marks.Clear();
-        var held = 0;
         for (var start = 0; start + OwnLength <= marks.Length; start++)
         {
-            held = Contains(own, HashRun(foldedText, wordBounds, start, OwnLength)) ? held + 1 : 0;
-            if (held + OwnLength - 1 >= length) marks.Slice(start + OwnLength - length, length).Fill(true);
+            if (Contains(own, HashRun(foldedText, wordBounds, start, OwnLength))) marks.Slice(start, OwnLength).Fill(true);
         }
     }
 
@@ -222,7 +228,7 @@ internal static class SpdxLicenseTextPassages
     }
 
     /// <summary>Hashes the characters of a folded word to a value that is never zero.</summary>
-    private static ulong HashWord(ReadOnlySpan<char> word)
+    public static ulong HashWord(ReadOnlySpan<char> word)
     {
         // The matcher reads both schemes as one, so a text that writes the other one still holds the words of the template.
         if (word is "https") word = word[..4];

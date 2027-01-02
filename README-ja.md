@@ -1,4 +1,4 @@
-[![build](https://github.com/guitarrapc/ol/actions/workflows/build.yml/badge.svg)](https://github.com/guitarrapc/ol/actions/workflows/build.yml)
+﻿[![build](https://github.com/guitarrapc/ol/actions/workflows/build.yml/badge.svg)](https://github.com/guitarrapc/ol/actions/workflows/build.yml)
 [![Release](https://github.com/guitarrapc/ol/actions/workflows/release.yaml/badge.svg)](https://github.com/guitarrapc/ol/actions/workflows/release.yaml)
 
 # ol
@@ -258,6 +258,7 @@ Options:
   --verbose                         Include persisted report diagnostics.
   --baseline <string[]?>            Repeatable baseline files acknowledging already reviewed unresolved components. A component is acknowledged when any of them states it. [Default: null]
   --update-baseline                 Rewrite the last baseline file, holding what the earlier ones do not already acknowledge.
+  --fail-on-unconfirmed             Also fail a component with an unconfirmed license document: one Ol could not identify, one with unexplained text, or one the package declares and the scan did not read.
   --sarif <string?>                 Write violations as SARIF to this file for CI code scanning. [Default: null]
 ```
 
@@ -338,7 +339,7 @@ Codexは`.agents/skills/license-scan`、Claudeは`.claude/skills/license-scan`�
 | `0` | コマンドは正常に完了しました。helpやversionの出力も`0`を返します。 |
 | `1` | 引数の解析に失敗した、または無効な設定、入力、I/O、その他の実行エラーのためコマンドを完了できませんでした。 |
 | `2` | `check`がポリシー評価を完了し、1つ以上の違反を検出しました。 |
-| `3` | `check`は完了しましたが、何も証明できませんでした。検出されたものがすべて収集失敗であるか、レポートが「入力は解決済み依存を 1 つも宣言していない」と述べています。 |
+| `3` | `check`は完了しましたが、何も証明できませんでした。検出されたものがすべて収集失敗である、レポートが「入力は解決済み依存を 1 つも宣言していない」と述べている、または[`--fail-on-unconfirmed`](#未確認のライセンス文書で不合格にする)に必要な記録がレポートにない、のいずれかです。 |
 
 ### ライセンス結果の読み方
 
@@ -578,6 +579,34 @@ copyleft-lib  3.0.0    npm        pkg:npm/copyleft-lib@3.0.0  GPL-3.0-only    li
 ```
 
 承認されたコンポーネントは、レポート上では未解決のステータスと証拠をそのまま保持します。外れるのは違反という扱いだけです。バージョンが上がったり、レジストリが記載を修正したりすると指紋が一致しなくなり、そのコンポーネントは再びレビューされるまで違反に戻ります。
+
+### 未確認のライセンス文書で不合格にする
+
+`check`は通常、olが判定できなかった文書と、説明できない文が残った文書の件数を表示するだけです。`--fail-on-unconfirmed`を付けると、不合格になります。
+
+```bash
+ol check --report ol-report.json --allow-licenses MIT,Apache-2.0 --fail-on-unconfirmed
+```
+
+```text
+With an unidentified license document: 1 component. List with --verbose.
+With unexplained text in a license document: 1 component. List with --verbose.
+Without a license document that Ol read: 1 component.
+License check failed: 2 violations.
+
+Package  Version  Ecosystem  Purl                 License/Status  Reason                             Mechanism                   Reference  Path
+-------  -------  ---------  -------------------  --------------  ---------------------------------  --------------------------  ---------  ----
+added    1.0.0    npm        pkg:npm/added@1.0.0  MIT             license document is not confirmed  license_text_not_explained  LICENSE:1  -
+other    1.0.0    npm        pkg:npm/other@1.0.0  MIT             license document is not confirmed  license_not_recognized      LICENSE    -
+
+Unresolved mechanisms
+  license_not_recognized: 1
+  license_text_not_explained: 1
+```
+
+パッケージが宣言しているライセンスファイルをスキャンが読んでいない場合と、URLだけを宣言していてスキャンがそれを読んでいない場合も不合格になります。読んでいない文書は、ベースラインに記録できません。olが読めるようにしてスキャンし直します。olが読んだ文書は`Reference`から開いて読み、受け入れるものは、同じオプションに`--baseline ol-baseline.json --update-baseline`を加えて記録します。文書ごとのハッシュを記録するため、文書が変わると承認は外れます。
+
+パッケージをインストールした状態でスキャンしてください。olが文書を1つも読んでいないパッケージは不合格にせず、件数を表示します。`scan --no-external-evidence`の後のように文書が全体で1つもない場合と、説明できない文を記録しない版のレポートの場合は、判断できないため終了コードが`3`になります。追加された条件をすべて見つけられるわけではないので、合格しても条件がないとは言えません（[詳細](.github/docs/specs/cli.md#contract-check-fail-on-unconfirmed)）。
 
 ### 一部コンポーネントの収集または評価を除外する
 

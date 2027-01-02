@@ -844,6 +844,7 @@ public static class ScanReportReader
         var dependency = DependencyType.Unknown;
         var suppliedBy = ComponentSupply.None;
         LicenseCandidate[] candidates = [];
+        var candidatesWithoutStatus = false;
         string[] warnings = [];
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -867,7 +868,7 @@ public static class ScanReportReader
                     return false;
                 }
             }
-            else if (reader.ValueTextEquals("licenseCandidates"u8)) candidates = ReadCandidates(ref reader);
+            else if (reader.ValueTextEquals("licenseCandidates"u8)) candidates = ReadCandidates(ref reader, out candidatesWithoutStatus);
             else if (reader.ValueTextEquals("warnings"u8)) warnings = ReadStringArray(ref reader);
             else
             {
@@ -880,6 +881,30 @@ public static class ScanReportReader
         {
             error = "A report component is missing status.";
             return false;
+        }
+
+        // Ol writes the source and the status of every claim, and a declared reference as a kind with a value. A claim
+        // without its source would also hide every claim after it, one without its status would read as a document Ol
+        // could not identify, and a reference without its kind would stop being a reference.
+        if (candidatesWithoutStatus)
+        {
+            error = "A license candidate of a report component is missing a status that Ol writes.";
+            return false;
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Source == LicenseCandidateSource.None)
+            {
+                error = "A license candidate of a report component is missing source.";
+                return false;
+            }
+
+            if (candidate.Evidence.DeclaredReference is { Kind: DeclaredLicenseReferenceKind.None })
+            {
+                error = "A license candidate of a report component states a declared license reference without a kind Ol writes together with its value.";
+                return false;
+            }
         }
 
         // "-" is the human-readable placeholder written for an absent license value.
@@ -918,8 +943,9 @@ public static class ScanReportReader
         return result;
     }
 
-    private static LicenseCandidate[] ReadCandidates(ref Utf8JsonReader reader)
+    private static LicenseCandidate[] ReadCandidates(ref Utf8JsonReader reader, out bool withoutStatus)
     {
+        withoutStatus = false;
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) return [];
 
         var result = new List<LicenseCandidate>();
@@ -929,6 +955,7 @@ public static class ScanReportReader
             var kind = LicenseCandidateKind.None;
             string raw = string.Empty, normalized = string.Empty;
             var status = LicenseStatus.Unknown;
+            var statusRead = false;
             var deprecated = false;
             var warnings = LicenseCandidateWarnings.None;
             var evidence = default(LicenseEvidence);
@@ -939,7 +966,7 @@ public static class ScanReportReader
                 else if (reader.ValueTextEquals("kind"u8)) kind = LicenseCandidateIdentifiers.ParseKind(Encoding.UTF8.GetBytes(ReadString(ref reader)));
                 else if (reader.ValueTextEquals("raw"u8)) raw = ReadString(ref reader);
                 else if (reader.ValueTextEquals("normalized"u8)) normalized = ReadString(ref reader);
-                else if (reader.ValueTextEquals("status"u8)) LicenseStatusIdentifiers.TryParse(Encoding.UTF8.GetBytes(ReadString(ref reader)), out status);
+                else if (reader.ValueTextEquals("status"u8)) statusRead = LicenseStatusIdentifiers.TryParse(Encoding.UTF8.GetBytes(ReadString(ref reader)), out status);
                 else if (reader.ValueTextEquals("deprecated"u8)) deprecated = reader.Read() && reader.TokenType == JsonTokenType.True;
                 else if (reader.ValueTextEquals("warnings"u8)) warnings = LicenseCandidateIdentifiers.ParseWarnings(ReadStringArray(ref reader));
                 else if (reader.ValueTextEquals("evidence"u8)) evidence = ReadEvidence(ref reader);
@@ -950,6 +977,7 @@ public static class ScanReportReader
                 }
             }
 
+            withoutStatus |= !statusRead;
             result.Add(new LicenseCandidate(
                 source,
                 kind,
@@ -969,7 +997,8 @@ public static class ScanReportReader
     /// </summary>
     /// <remarks>
     /// Only the facts that name a place are restored: the reference a publisher declared, the repository
-    /// license URL GitHub answered with, and the path of a document read from a package. Whether an SBOM
+    /// license URL GitHub answered with, and the path of a document read from a package. The hash of that document
+    /// is restored because a baseline that acknowledges it has to expire when it changes. Whether an SBOM
     /// declared or detected a license is restored too, because policy reads it. Everything else in the evidence object describes how
     /// the scan reached its answer, and a command evaluating a finished report cannot act on it. Skipping
     /// the whole object was what left <c>check</c> unable to reproduce the mechanism its own scan printed.
@@ -984,10 +1013,12 @@ public static class ScanReportReader
         var field = SbomLicenseField.None;
         var licenseUrl = string.Empty;
         var documentPath = string.Empty;
+        var documentHash = string.Empty;
         var documentDeclaredPath = string.Empty;
         var documentOrigin = PackageArtifactOrigin.Package;
         UnexplainedLicenseText? documentUnexplained = null;
         var declared = false;
+        var declaredValueSeen = false;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
@@ -999,13 +1030,20 @@ public static class ScanReportReader
                 {
                     "location" => DeclaredLicenseReferenceKind.Location,
                     "inline-text" => DeclaredLicenseReferenceKind.InlineText,
-                    _ => DeclaredLicenseReferenceKind.ArtifactPath,
+                    "artifact-path" => DeclaredLicenseReferenceKind.ArtifactPath,
+                    // A kind this version does not know is not a file of the package. The component reader rejects it.
+                    _ => DeclaredLicenseReferenceKind.None,
                 };
             }
-            else if (reader.ValueTextEquals("declaredLicenseReference"u8)) declaredValue = ReadString(ref reader);
+            else if (reader.ValueTextEquals("declaredLicenseReference"u8))
+            {
+                declaredValueSeen = true;
+                declaredValue = ReadString(ref reader);
+            }
             else if (reader.ValueTextEquals("field"u8)) field = ParseSbomField(ReadString(ref reader));
             else if (reader.ValueTextEquals("licenseUrl"u8)) licenseUrl = ReadString(ref reader);
             else if (reader.ValueTextEquals("path"u8)) documentPath = ReadString(ref reader);
+            else if (reader.ValueTextEquals("contentSha256"u8)) documentHash = ReadString(ref reader);
             else if (reader.ValueTextEquals("declaredPath"u8)) documentDeclaredPath = ReadString(ref reader);
             else if (reader.ValueTextEquals("origin"u8)) documentOrigin = ReadString(ref reader) == "repository-file" ? PackageArtifactOrigin.RepositoryFile : PackageArtifactOrigin.Package;
             else if (reader.ValueTextEquals("unexplained"u8)) documentUnexplained = ReadUnexplainedText(ref reader);
@@ -1023,13 +1061,14 @@ public static class ScanReportReader
             : new SourceRepositoryEvidence(string.Empty, string.Empty, null, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, licenseUrl);
         var packageArtifact = kind != LicenseEvidenceKind.PackageArtifact || documentPath.Length == 0
             ? null
-            : new PackageArtifactEvidence(string.Empty, documentPath, string.Empty, string.Empty, string.Empty, documentDeclaredPath, documentOrigin, documentUnexplained);
+            : new PackageArtifactEvidence(string.Empty, documentPath, documentHash, string.Empty, string.Empty, documentDeclaredPath, documentOrigin, documentUnexplained);
 
         return new LicenseEvidence(
             kind,
             SbomField: kind == LicenseEvidenceKind.Sbom ? field : SbomLicenseField.None,
             SourceRepository: sourceRepository,
-            DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
+            // One half without the other is kept as a reference of no kind, which the component reader rejects.
+            DeclaredReference: declared || declaredValueSeen ? new DeclaredLicenseReference(declared && declaredValueSeen ? declaredKind : DeclaredLicenseReferenceKind.None, Utf8Slice.FromString(declaredValue)) : null,
             PackageArtifact: packageArtifact);
     }
 

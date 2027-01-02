@@ -63,7 +63,7 @@ The collected evidence resolves one SPDX license expression, and no identified e
 
 Every component in policy scope satisfies the policy, or a [baseline](cli.md#contract-policy-baseline) acknowledges it. Excluded components and those a [narrowed report](cli.md#contract-policy-filtered-report) does not hold are outside the scope.
 
-When the policy requires unconfirmed items to be resolved, the report must also show that Ol looked for them and that none is left unresolved. A report that cannot show that the check was made does not pass, because missing information is not a count of zero.
+When the policy requires unconfirmed items to be resolved ([`--fail-on-unconfirmed`](cli.md#contract-check-fail-on-unconfirmed)), the report must also show that Ol looked for them and that none is left unresolved or unacknowledged. A component without any document has none; `check` states how many there are. A scope from which the caller excluded every component passes, as it does without the option. A report that cannot show that the check was made does not pass, because missing information is not a count of zero.
 
 Exit code `0` does not show that uncollected evidence does not exist, and it is not a statement of legal compliance.
 
@@ -129,13 +129,14 @@ These are part of the target. [Conformance](#conformance) lists where current be
 | Report | Policy | Expected | Today |
 |---|---|---|---|
 | `matched` `MIT` with an unconfirmed item | Allows `MIT` | Pass, reported | Pass, reported except for licenses in an unidentified document and uncollected documents |
-| `matched` `MIT` with an unconfirmed item | Allows `MIT`, requires items to be resolved | Not a pass | **No such policy** |
-| `matched` `MIT`, from a version that did not look for unexplained parts | Allows `MIT`, requires items to be resolved | Not a pass | **No such policy** |
+| `matched` `MIT` with an unconfirmed item | Allows `MIT`, requires items to be resolved | Not a pass | Violation, for the documents [the option covers](cli.md#contract-check-fail-on-unconfirmed) |
+| `matched` `MIT`, from a version that did not look for unexplained parts | Allows `MIT`, requires items to be resolved | Not a pass | Inconclusive when it holds an identified document or none at all |
+| `matched` `MIT`, and no document was read for any component | Allows `MIT`, requires items to be resolved | Not a pass | Inconclusive |
 | Declared `MIT`, before and after contradicting Apache-2.0 evidence | Allows `Apache-2.0` | Fails both times | as expected |
 
 ## Conformance
 
-Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. [Unexplained text](spdx.md#contract-spdx-license-text-unexplained) in an identified document is recorded, [listed](cli.md#contract-unexplained-text) and counted in the same way. None of this changes the result. A document that [reproduces most of a license text and names it by URL](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. One without such a URL is only unidentified. Exit code `0` does not yet mean that Ol explained the license documents.
+Today a `matched` component has one resolved expression, and an unidentified document is [listed by `scan`](cli.md#contract-unidentified-documents) and `check` [counts the components](cli.md#contract-check-unidentified-documents) that have one. [Unexplained text](spdx.md#contract-spdx-license-text-unexplained) in an identified document is recorded, [listed](cli.md#contract-unexplained-text) and counted in the same way. None of this changes the result unless the user asks for it with [`--fail-on-unconfirmed`](cli.md#contract-check-fail-on-unconfirmed). A document that [reproduces most of a license text and names it by URL](spdx.md#contract-spdx-license-text-declared-url) is also a contradiction beside a claim that does not name that license. One without such a URL is only unidentified. Exit code `0` does not yet mean that Ol explained the license documents.
 
 | Gap | Current behavior |
 |---|---|
@@ -144,12 +145,11 @@ Today a `matched` component has one resolved expression, and an unidentified doc
 | Some conditions count as explained | One inside a [copyright line or in the place of a name](spdx.md#contract-spdx-license-text-unexplained) is not reported. One that has the form of a holder also does not stop a whole license text from [resolving](spdx.md#contract-spdx-license-text-with-notices) |
 | Licenses in an unidentified document are not recorded | The MIT text with a sentence after it is an unidentified document, and the report does not name MIT |
 | Known additional terms are not recognized | They are ordinary text |
-| No policy requires unconfirmed items to be resolved | `check` prints how many components have an unidentified document or unexplained text |
+| Some documents that were not read are not known to a policy | `--fail-on-unconfirmed` does not see a license file that could not be read, or one that only GitHub inspected. It counts the components for which no document was read |
 
-Two things to know before closing them:
+One thing to know before closing them:
 
 - **Closing the URL gap costs answers.** The remaining part is notices and bare references. In a sample of 2,863 license files from five ecosystems, 44 files are resolved this way, and 11 package versions without a declaration depend on them. The decision on [short notices](#open-questions) comes first. Texts that failed to match came before, and 15 such package versions [have no answer](spdx.md#contract-spdx-license-text-declared-url) because of them.
-- **A policy on unexplained parts needs the record, not its absence.** A report that lacks the field was not measured and must not pass as having none.
 
 ## Open Questions
 

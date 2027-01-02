@@ -13,6 +13,8 @@ Use a baseline to acknowledge reviewed unresolved evidence, not to declare a lic
 | `matched` and allowed | Keep the policy unchanged. | No; it already passes. |
 | `matched` but not allowed | Remove/replace the dependency, or explicitly approve its SPDX identifier in the primary or proven-development allow-list. | Never. |
 | `unknown`, `ambiguous`, `conflict`, or `invalid` | Investigate the candidates and warnings. Fix evidence when practical. Acknowledge only evidence the organization has reviewed and accepts. | Only when no recognizable candidate is rejected by the active allow-list. |
+| `license document is not confirmed` (only with `--fail-on-unconfirmed`) | Open each document in `Reference`. Acknowledge only what a reviewer has read and accepts. | Yes, as a separate entry with the hash of each document. |
+| `license document was not measured` (only with `--fail-on-unconfirmed`) | Scan again with a current ol. | Never. |
 | `error` | Repair authentication, network, registry, cache, or collector failure and scan again. | Never. |
 
 An ambiguous license listing whose every possible reading is already allowed does not need baseline acknowledgement. Do not invent a concluded license to make an unresolved component pass.

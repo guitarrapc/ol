@@ -23,6 +23,7 @@ internal sealed class CheckCommands
     /// <param name="verbose">Include persisted report diagnostics.</param>
     /// <param name="baseline">Repeatable baseline files acknowledging already reviewed unresolved components. A component is acknowledged when any of them states it.</param>
     /// <param name="updateBaseline">Rewrite the last baseline file, holding what the earlier ones do not already acknowledge.</param>
+    /// <param name="failOnUnconfirmed">Also fail a component with an unconfirmed license document: one Ol could not identify, one with unexplained text, or one the package declares and the scan did not read.</param>
     /// <param name="sarif">Write violations as SARIF to this file for CI code scanning.</param>
     /// <param name="format">Output format: text or markdown.</param>
     [Command("check")]
@@ -35,6 +36,7 @@ internal sealed class CheckCommands
         bool verbose = false,
         [InputPathsParser] string[]? baseline = null,
         bool updateBaseline = false,
+        bool failOnUnconfirmed = false,
         string? sarif = null,
         CheckFormat format = CheckFormat.Text)
     {
@@ -66,7 +68,7 @@ internal sealed class CheckCommands
             return 1;
         }
 
-        if (!LicenseAllowPolicy.TryCreate(allowLicenses.Split(',', StringSplitOptions.None), developmentLicenseIds, excludedPackagePrefixes, reportSpdx.Index, out var policy, out var reportPolicyError))
+        if (!LicenseAllowPolicy.TryCreate(allowLicenses.Split(',', StringSplitOptions.None), developmentLicenseIds, excludedPackagePrefixes, failOnUnconfirmed, reportSpdx.Index, out var policy, out var reportPolicyError))
         {
             Console.Error.WriteLine($"Invalid license policy: {reportPolicyError}");
             return 1;
@@ -102,7 +104,7 @@ internal sealed class CheckCommands
             // Only what the earlier files do not already state. Writing the complete snapshot would copy
             // the shared population into the file that composes with it, which is the duplication
             // composing them removes.
-            var entries = LicenseBaseline.CreateEntries(SelectUnacknowledged(components, acknowledgements), policy);
+            var entries = LicenseBaseline.CreateEntries(components, policy, acknowledgements, reportComponentUsages);
             if (!BaselineFile.TryWrite(baselinePaths[^1], entries, licenseListVersion, out var writeError))
             {
                 Console.Error.WriteLine(writeError);
@@ -143,12 +145,17 @@ internal sealed class CheckCommands
             WriteExclusionMatches(policy, components);
         }
 
+        // Without any document the report cannot show that Ol looked, as after scan --no-external-evidence or before the
+        // packages were installed. That leaves the question open, so nothing found does not become a pass.
+        var unreadDocumentCount = failOnUnconfirmed ? CountComponentsWithoutDocument(components, policy) : -1;
+        var readNoDocument = policyComponentCount != 0 && unreadDocumentCount == policyComponentCount && violations.Length == 0;
+
         // SARIF carries the same violation set as the text result; it is an additional projection, not a filter.
         if (!string.IsNullOrWhiteSpace(sarif))
         {
             try
             {
-                File.WriteAllBytes(sarif, SarifRenderer.Render(inventory, components, violations, developmentAllowedComponents, ToolVersion, persisted.View, persisted.ExcludedInputPaths, persisted.DeclaresNoComponents));
+                File.WriteAllBytes(sarif, SarifRenderer.Render(inventory, components, violations, developmentAllowedComponents, ToolVersion, persisted.View, persisted.ExcludedInputPaths, persisted.DeclaresNoComponents, readNoDocument));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
             {
@@ -177,7 +184,9 @@ internal sealed class CheckCommands
                     allowLicenses,
                     resolvedLicenseIds,
                     unidentifiedDocuments,
-                    partlyExplainedDocuments);
+                    partlyExplainedDocuments,
+                    unreadDocumentCount,
+                    readNoDocument);
             }
             else
             {
@@ -196,7 +205,9 @@ internal sealed class CheckCommands
                     persisted.DeclaresNoComponents,
                     verbose,
                     unidentifiedDocuments,
-                    partlyExplainedDocuments);
+                    partlyExplainedDocuments,
+                    unreadDocumentCount,
+                    readNoDocument);
             }
         }
         catch (IOException exception)
@@ -208,11 +219,11 @@ internal sealed class CheckCommands
         // The run completed and the report is complete; what it proves is nothing, which is the state exit 3
         // exists to name. A pass here would make an unrestored project read as a project whose dependencies
         // are all allowed, and no baseline can acknowledge an inventory that has no components to acknowledge.
-        if (persisted.DeclaresNoComponents) return 3;
+        if (persisted.DeclaresNoComponents || readNoDocument) return 3;
 
         if (violations.Length == 0) return 0;
 
-        // A run whose only findings are collection failures resolved nothing and proved nothing; reporting it as a
+        // A run whose only findings are collection failures or missing measurements resolved nothing and proved nothing; reporting it as a
         // policy violation would make a registry outage indistinguishable from a forbidden license in CI.
         return CheckRenderer.IsIncomplete(violations) ? 3 : 2;
     }
@@ -278,18 +289,15 @@ internal sealed class CheckCommands
     private static LicenseBaseline Compose(LicenseBaseline? earlier, LicenseBaseline written)
         => earlier is null ? written : LicenseBaseline.Compose([earlier, written]);
 
-    /// <summary>Returns the components no already-supplied baseline acknowledges.</summary>
-    private static ScanComponent[] SelectUnacknowledged(ScanComponent[] components, LicenseBaseline? acknowledgements)
+    private static int CountComponentsWithoutDocument(ReadOnlySpan<ScanComponent> components, LicenseAllowPolicy policy)
     {
-        if (acknowledgements is null || acknowledgements.Count == 0) return components;
-
-        var remaining = new List<ScanComponent>(components.Length);
+        var count = 0;
         for (var i = 0; i < components.Length; i++)
         {
-            if (!acknowledgements.IsAcknowledged(components[i])) remaining.Add(components[i]);
+            if (policy.IsInScope(components[i]) && !UnconfirmedLicenseDocuments.HasReadDocument(components[i])) count++;
         }
 
-        return [.. remaining];
+        return count;
     }
 
     private static void WriteExclusionMatches(LicenseAllowPolicy policy, ReadOnlySpan<ScanComponent> components)
@@ -398,12 +406,12 @@ internal static class BaselineFile
 
 internal static class CheckRenderer
 {
-    /// <summary>Reports whether every violation is a collection failure, which makes the run inconclusive rather than failed.</summary>
+    /// <summary>Reports whether every violation is a collection failure or a missing measurement, which makes the run inconclusive rather than failed.</summary>
     public static bool IsIncomplete(ReadOnlySpan<LicensePolicyViolation> violations)
     {
         for (var i = 0; i < violations.Length; i++)
         {
-            if (violations[i].Kind != LicensePolicyViolationKind.Error) return false;
+            if (violations[i].Kind is not (LicensePolicyViolationKind.Error or LicensePolicyViolationKind.UnmeasuredDocument)) return false;
         }
 
         return true;
@@ -424,7 +432,9 @@ internal static class CheckRenderer
         bool declaresNoComponents = false,
         bool verbose = false,
         ReadOnlySpan<int> unidentifiedDocuments = default,
-        ReadOnlySpan<int> partlyExplainedDocuments = default)
+        ReadOnlySpan<int> partlyExplainedDocuments = default,
+        int unreadDocumentCount = -1,
+        bool readNoDocument = false)
     {
         WriteDependencyFilter(writer, view);
         WriteExcludedInputPaths(writer, excludedInputPaths);
@@ -434,6 +444,7 @@ internal static class CheckRenderer
         WriteOptionalCount(writer, "Allowed on every reading of ambiguous evidence: "u8, ambiguityAllowedCount, includeZero: false);
         WriteDocumentCount(writer, "With an unidentified license document: "u8, unidentifiedDocuments.Length, verbose);
         WriteDocumentCount(writer, "With unexplained text in a license document: "u8, partlyExplainedDocuments.Length, verbose);
+        WriteOptionalCount(writer, "Without a license document that Ol read: "u8, unreadDocumentCount, includeZero: true);
 
         // A report whose input contributed no inventory proves nothing about licenses, and every count being zero
         // is exactly what a fully allowed project looks like. Stated before the allow-list result, because the
@@ -441,6 +452,13 @@ internal static class CheckRenderer
         if (declaresNoComponents)
         {
             WriteUtf8(writer, "License check incomplete: the report states its input declared no resolved dependencies."u8);
+            WriteNewLine(writer);
+            return;
+        }
+
+        if (readNoDocument)
+        {
+            WriteUtf8(writer, "License check incomplete: no component in policy scope has a license document that Ol read, so --fail-on-unconfirmed has nothing to check."u8);
             WriteNewLine(writer);
             return;
         }
@@ -650,7 +668,9 @@ internal static class CheckRenderer
         string allowLicenses = "",
         string resolvedLicenseIds = "",
         ReadOnlySpan<int> unidentifiedDocuments = default,
-        ReadOnlySpan<int> partlyExplainedDocuments = default)
+        ReadOnlySpan<int> partlyExplainedDocuments = default,
+        int unreadDocumentCount = -1,
+        bool readNoDocument = false)
     {
         var components = report.Components;
         var summary = ScanSummary.Create(components);
@@ -661,13 +681,13 @@ internal static class CheckRenderer
         WriteUtf8(writer, "# License Review (ol)"u8);
         WriteNewLine(writer);
         WriteNewLine(writer);
-        WriteMarkdownResultBanner(writer, report.DeclaresNoComponents, violations, policyComponentCount);
+        WriteMarkdownResultBanner(writer, report.DeclaresNoComponents, readNoDocument, violations, policyComponentCount);
         WriteNewLine(writer);
         WriteUtf8(writer, "| Item | Value |"u8);
         WriteNewLine(writer);
         WriteUtf8(writer, "|---|---|"u8);
         WriteNewLine(writer);
-        WriteMarkdownTextRow(writer, "Result"u8, GetMarkdownResult(report.DeclaresNoComponents, violations));
+        WriteMarkdownTextRow(writer, "Result"u8, GetMarkdownResult(report.DeclaresNoComponents || readNoDocument, violations));
         WriteMarkdownTextRow(writer, "Allow-list"u8, allowLicenses);
         WriteMarkdownTextRow(writer, "Resolved license IDs"u8, resolvedLicenseIds);
         WriteMarkdownCountTextRow(writer, "Evaluated components"u8, policyComponentCount);
@@ -690,13 +710,18 @@ internal static class CheckRenderer
             WriteMarkdownCountTextRow(writer, "With unexplained text in a license document"u8, partlyExplainedDocuments.Length);
         }
 
+        WriteMarkdownOptionalTextRow(writer, "Without a license document that Ol read"u8, unreadDocumentCount);
         if (report.DeclaresNoComponents)
         {
             WriteMarkdownTextRow(writer, "Note"u8, "report declares no resolved dependencies"u8);
         }
+        else if (readNoDocument)
+        {
+            WriteMarkdownTextRow(writer, "Note"u8, "no component in policy scope has a license document that Ol read"u8);
+        }
         else if (!violations.IsEmpty && IsIncomplete(violations))
         {
-            WriteMarkdownTextRow(writer, "Note"u8, "collection failures make the result inconclusive"u8);
+            WriteMarkdownTextRow(writer, "Note"u8, "missing evidence makes the result inconclusive"u8);
         }
 
         WriteNewLine(writer);
@@ -1423,6 +1448,12 @@ internal static class CheckRenderer
     /// </remarks>
     private static ViolationRow ProjectViolation(in ScanComponent component, LicensePolicyViolationKind kind, string path)
     {
+        if (IsAboutDocuments(kind))
+        {
+            var (reason, documents) = UnresolvedMechanism.GetUnconfirmedDocuments(component);
+            return new ViolationRow(Tallied: true, NamedMechanism: true, reason, documents.Length == 0 ? "-" : documents, path);
+        }
+
         ProjectMechanism(component, kind, out var namedMechanism, out var mechanismKind);
         if (kind == LicensePolicyViolationKind.NotAllowed)
         {
@@ -1444,10 +1475,20 @@ internal static class CheckRenderer
         out bool namedMechanism,
         out UnresolvedMechanismKind mechanismKind)
     {
+        if (IsAboutDocuments(kind))
+        {
+            mechanismKind = UnresolvedMechanism.GetUnconfirmedDocuments(component).Reason;
+            namedMechanism = true;
+            return;
+        }
+
         mechanismKind = UnresolvedMechanismKind.None;
         namedMechanism = kind != LicensePolicyViolationKind.NotAllowed
             && UnresolvedMechanism.TryGetReason(component, out mechanismKind);
     }
+
+    private static bool IsAboutDocuments(LicensePolicyViolationKind kind)
+        => kind is LicensePolicyViolationKind.UnconfirmedDocument or LicensePolicyViolationKind.UnmeasuredDocument;
 
     private static ReadOnlySpan<byte> MechanismUtf8(in ViolationRow row)
         => MechanismUtf8(row.NamedMechanism, row.MechanismKind);
@@ -1546,6 +1587,7 @@ internal static class CheckRenderer
     private static void WriteMarkdownResultBanner(
         IBufferWriter<byte> writer,
         bool declaresNoComponents,
+        bool readNoDocument,
         ReadOnlySpan<LicensePolicyViolation> violations,
         int policyComponentCount)
     {
@@ -1554,9 +1596,13 @@ internal static class CheckRenderer
         {
             WriteUtf8(writer, "⚠️ **inconclusive** — report declares no resolved dependencies."u8);
         }
+        else if (readNoDocument)
+        {
+            WriteUtf8(writer, "⚠️ **inconclusive** — no component in policy scope has a license document that Ol read."u8);
+        }
         else if (!violations.IsEmpty && IsIncomplete(violations))
         {
-            WriteUtf8(writer, "⚠️ **inconclusive** — collection failures make the result inconclusive."u8);
+            WriteUtf8(writer, "⚠️ **inconclusive** — missing evidence makes the result inconclusive."u8);
         }
         else if (violations.IsEmpty)
         {
@@ -1859,8 +1905,8 @@ internal static class CheckRenderer
         WriteMarkdownCountTextRow(writer, label, count);
     }
 
-    private static ReadOnlySpan<byte> GetMarkdownResult(bool declaresNoComponents, ReadOnlySpan<LicensePolicyViolation> violations)
-        => declaresNoComponents || !violations.IsEmpty && IsIncomplete(violations)
+    private static ReadOnlySpan<byte> GetMarkdownResult(bool provesNothing, ReadOnlySpan<LicensePolicyViolation> violations)
+        => provesNothing || !violations.IsEmpty && IsIncomplete(violations)
             ? "inconclusive"u8
             : violations.IsEmpty ? "passed"u8 : "failed"u8;
 
@@ -1891,10 +1937,10 @@ internal static class CheckRenderer
         => MarkdownTableCellWriter.Write(writer, value);
 
     private static ReadOnlySpan<byte> LicenseOrStatus(in ScanComponent component, LicensePolicyViolationKind kind)
-        => component.Status == LicenseStatus.Matched ? Display(component.License) : Status(kind);
+        => component.Status == LicenseStatus.Matched ? Display(component.License) : IsAboutDocuments(kind) ? component.Status.ToUtf8() : Status(kind);
 
     private static ReadOnlySpan<byte> MarkdownLicenseOrStatus(in ScanComponent component, LicensePolicyViolationKind kind)
-        => !component.License.IsEmpty ? Display(component.License) : Status(kind);
+        => !component.License.IsEmpty ? Display(component.License) : IsAboutDocuments(kind) ? component.Status.ToUtf8() : Status(kind);
 
     private static ReadOnlySpan<byte> GetDependencyTypeUtf8(DependencyType value) => value switch
     {
@@ -1961,6 +2007,8 @@ internal static class CheckRenderer
         LicensePolicyViolationKind.Ambiguous => "license is ambiguous"u8,
         LicensePolicyViolationKind.Invalid => "license expression is invalid"u8,
         LicensePolicyViolationKind.Error => "license evidence could not be completed"u8,
+        LicensePolicyViolationKind.UnconfirmedDocument => "license document is not confirmed"u8,
+        LicensePolicyViolationKind.UnmeasuredDocument => "license document was not measured"u8,
         _ => "license policy violation"u8,
     };
 }

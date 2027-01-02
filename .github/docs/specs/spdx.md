@@ -341,7 +341,7 @@ Corpus decoding bounds both compressed input and decompressed strings, validates
 
 <a id="contract-spdx-license-text-unexplained"></a>
 
-An identified document can hold words that are not part of the license, because a template variable accepted them or because only a URL names the license. The evidence records how many such words no rule explains, and the line and the start of the first ones. This changes no answer. `ol` cannot tell a restriction from a harmless remark, so [the reports show the words](cli.md#contract-unexplained-text).
+An identified document can hold words that are not part of the license, because a template variable accepted them or because only a URL names the license. The evidence records how many such words no rule explains, and the line and the start of the first ones. This changes no answer. `ol` cannot tell a restriction from a harmless remark, so [the reports show the words](cli.md#contract-unexplained-text), and a user can choose to [fail on them](cli.md#contract-check-fail-on-unconfirmed).
 
 A word is license text when it belongs to 5 consecutive words of the template. The other words are judged line by line, wherever they stand, and these forms are explained:
 

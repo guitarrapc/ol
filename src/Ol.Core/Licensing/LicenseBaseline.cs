@@ -21,14 +21,23 @@ public readonly record struct LicenseBaselineEvidence(
     string DeclaredLicenseReferenceKind = "",
     string DeclaredLicenseReference = "");
 
-/// <summary>Represents one acknowledged unresolved component.</summary>
+/// <summary>Represents one unconfirmed license document retained for review inside a baseline entry.</summary>
+/// <param name="Reason">Why the document is unconfirmed, as the identifier that <c>check</c> prints.</param>
+/// <remarks>Only a document the scan read, with a SHA-256 hash, is retained.</remarks>
+/// <param name="Origin">Where the document was read from: <c>package</c> or <c>repository-file</c>.</param>
+/// <param name="Path">The path of the document.</param>
+/// <param name="ContentSha256">The SHA-256 hash of the document.</param>
+public readonly record struct LicenseBaselineDocument(string Reason, string Origin, string Path, string ContentSha256);
+
+/// <summary>Represents one acknowledged component: either its unresolved license, or its unconfirmed documents.</summary>
 /// <param name="Ecosystem">The package ecosystem, when known.</param>
 /// <param name="Name">The component name.</param>
 /// <param name="Version">The component version.</param>
 /// <param name="Purl">The versioned package URL, when available.</param>
-/// <param name="Status">The acknowledged unresolved status token.</param>
+/// <param name="Status">The status token of the component.</param>
 /// <param name="Evidence">The claims and declared references that produced the status.</param>
-/// <param name="Fingerprint">The lowercase hex SHA-256 over the status and untruncated evidence.</param>
+/// <param name="Fingerprint">The lowercase hex SHA-256 over the status and untruncated evidence, or over the documents.</param>
+/// <param name="Documents">The unconfirmed documents this entry acknowledges. Without any, it acknowledges the license status.</param>
 public sealed record LicenseBaselineEntry(
     string Ecosystem,
     string Name,
@@ -36,7 +45,8 @@ public sealed record LicenseBaselineEntry(
     string Purl,
     string Status,
     LicenseBaselineEvidence[] Evidence,
-    string Fingerprint);
+    string Fingerprint,
+    LicenseBaselineDocument[]? Documents = null);
 
 /// <summary>
 /// Holds the unresolved components a reviewer has already accepted, so that only newly unresolved
@@ -104,6 +114,57 @@ public sealed class LicenseBaseline
         return Convert.ToHexStringLower(hash);
     }
 
+    /// <summary>Determines whether an entry states exactly these unconfirmed documents, unchanged, for the component.</summary>
+    internal bool AreDocumentsAcknowledged(in ScanComponent component, ReadOnlySpan<UnconfirmedLicenseDocument> documents)
+        => acknowledged.Count != 0 && acknowledged.Contains(BuildLookupKey(component, ComputeDocumentFingerprint(component, CreateDocuments(component, documents))));
+
+    /// <summary>Computes the fingerprint of an acknowledgement of documents.</summary>
+    /// <remarks>
+    /// It begins with a token that no status uses, so an entry for documents never acknowledges a license, and the
+    /// other way round. It covers the license the documents were reviewed beside, and not why a document is
+    /// unconfirmed, because the reviewer read the document and an Ol version can word the reason differently.
+    /// </remarks>
+    private static string ComputeDocumentFingerprint(in ScanComponent component, LicenseBaselineDocument[] documents)
+    {
+        var buffer = new ArrayBufferWriter<byte>(64 + (documents.Length * 128));
+        Write(buffer, "documents"u8);
+        buffer.Write([RecordSeparator]);
+        Write(buffer, component.Status.ToUtf8());
+        buffer.Write([FieldSeparator]);
+        Write(buffer, component.License.Span);
+        buffer.Write([RecordSeparator]);
+        foreach (var document in documents)
+        {
+            Write(buffer, Encoding.UTF8.GetBytes(document.Origin));
+            buffer.Write([FieldSeparator]);
+            Write(buffer, Encoding.UTF8.GetBytes(document.Path));
+            buffer.Write([FieldSeparator]);
+            Write(buffer, Encoding.UTF8.GetBytes(document.ContentSha256));
+            buffer.Write([RecordSeparator]);
+        }
+
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(buffer.WrittenSpan, hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    /// <summary>Projects the documents in a fixed order without repetition, so the order of evidence changes nothing.</summary>
+    private static LicenseBaselineDocument[] CreateDocuments(in ScanComponent component, ReadOnlySpan<UnconfirmedLicenseDocument> documents)
+    {
+        var result = new HashSet<LicenseBaselineDocument>(documents.Length);
+        foreach (var document in documents)
+        {
+            // Only documents the scan read reach here, because the policy lets no other be acknowledged.
+            var artifact = component.GetCandidate(document.CandidateIndex).Evidence.PackageArtifact!;
+            result.Add(new LicenseBaselineDocument(Encoding.UTF8.GetString(document.Kind.ToUtf8()), artifact.Origin == PackageArtifactOrigin.RepositoryFile ? "repository-file" : "package", artifact.Path, artifact.ContentSha256));
+        }
+
+        return [.. result
+            .OrderBy(static document => document.Origin, StringComparer.Ordinal)
+            .ThenBy(static document => document.Path, StringComparer.Ordinal)
+            .ThenBy(static document => document.ContentSha256, StringComparer.Ordinal)];
+    }
+
     /// <summary>Creates an in-memory baseline from entries, so a freshly written snapshot can be applied without re-reading it.</summary>
     public static LicenseBaseline FromEntries(ReadOnlySpan<LicenseBaselineEntry> entries)
     {
@@ -140,7 +201,10 @@ public sealed class LicenseBaseline
     }
 
     /// <summary>Builds the deterministic snapshot of every non-root component the policy allows to be acknowledged.</summary>
-    public static LicenseBaselineEntry[] CreateEntries(ReadOnlySpan<ScanComponent> components, LicenseAllowPolicy policy)
+    /// <param name="components">The report components.</param>
+    /// <param name="policy">The policy that decides what may be acknowledged.</param>
+    /// <param name="earlier">What other baselines already acknowledge, which the snapshot leaves out.</param>
+    public static LicenseBaselineEntry[] CreateEntries(ReadOnlySpan<ScanComponent> components, LicenseAllowPolicy policy, LicenseBaseline? earlier = null, ReadOnlySpan<DependencyUsage> componentUsages = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
         if (components.IsEmpty) return [];
@@ -151,12 +215,20 @@ public sealed class LicenseBaseline
         {
             ref readonly var component = ref components[i];
             if (component.DependencyType == DependencyType.Root) continue;
-            if (!policy.CanAcknowledge(component)) continue;
+            if (policy.CanAcknowledge(component) && earlier?.IsAcknowledged(component) != true)
+            {
+                var fingerprint = ComputeFingerprint(component);
+                if (seen.Add(BuildLookupKey(component, fingerprint))) entries.Add(CreateEntry(component, fingerprint));
+            }
 
-            var fingerprint = ComputeFingerprint(component);
-            if (!seen.Add(BuildLookupKey(component, fingerprint))) continue;
-
-            entries.Add(CreateEntry(component, fingerprint));
+            // A separate entry, so accepting a document never accepts a license status, and a baseline written
+            // before the policy asked about documents does not answer for them.
+            if (!policy.CanAcknowledgeDocuments(component, (uint)i < (uint)componentUsages.Length ? componentUsages[i] : DependencyUsage.Unknown)) continue;
+            var unconfirmed = UnconfirmedLicenseDocuments.Find(component);
+            if (earlier?.AreDocumentsAcknowledged(component, unconfirmed) == true) continue;
+            var documents = CreateDocuments(component, unconfirmed);
+            var documentFingerprint = ComputeDocumentFingerprint(component, documents);
+            if (seen.Add(BuildLookupKey(component, documentFingerprint))) entries.Add(CreateEntry(component, documentFingerprint) with { Documents = documents });
         }
 
         var result = entries.ToArray();
@@ -213,6 +285,22 @@ public sealed class LicenseBaseline
                 }
 
                 writer.WriteEndArray();
+                if (entry.Documents is { } documents)
+                {
+                    writer.WriteStartArray("documents"u8);
+                    foreach (var document in documents)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("reason"u8, document.Reason);
+                        writer.WriteString("origin"u8, document.Origin);
+                        writer.WriteString("path"u8, document.Path);
+                        if (document.ContentSha256.Length != 0) writer.WriteString("contentSha256"u8, document.ContentSha256);
+                        writer.WriteEndObject();
+                    }
+
+                    writer.WriteEndArray();
+                }
+
                 writer.WriteString("fingerprint"u8, entry.Fingerprint);
                 writer.WriteEndObject();
             }

@@ -19,6 +19,7 @@ public sealed class SpdxLicenseIndex
     private readonly FrozenDictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> exceptionSpanLookup;
     private readonly FrozenDictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> licenseNameSpanLookup;
     private readonly FrozenDictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> licenseUrlSpanLookup;
+    private SpdxLicenseTextMatcher? textMatcher;
 
     /// <summary>
     /// Initializes a new SPDX lookup index.
@@ -59,6 +60,46 @@ public sealed class SpdxLicenseIndex
         exceptionSpanLookup = this.exceptions.GetAlternateLookup<ReadOnlySpan<char>>();
         licenseNameSpanLookup = this.licenseNames.GetAlternateLookup<ReadOnlySpan<char>>();
         licenseUrlSpanLookup = licenseUrls.GetAlternateLookup<ReadOnlySpan<char>>();
+    }
+
+    /// <summary>Creates an index with the same data that also reads a license text written where a license name belongs.</summary>
+    /// <param name="matcher">The matcher of the same SPDX snapshot.</param>
+    /// <returns>A new index. This one stays unchanged.</returns>
+    public SpdxLicenseIndex WithLicenseTexts(SpdxLicenseTextMatcher matcher)
+    {
+        ArgumentNullException.ThrowIfNull(matcher);
+        var index = (SpdxLicenseIndex)MemberwiseClone();
+        index.textMatcher = matcher;
+        return index;
+    }
+
+    /// <summary>Attempts to resolve a value that is itself the complete text of one license.</summary>
+    /// <param name="valueUtf8">The UTF-8 value of a license field.</param>
+    /// <param name="normalized">The identifier of the text, when it resolves.</param>
+    /// <param name="deprecated">Whether the resolved identifier is deprecated.</param>
+    /// <returns><see langword="true" /> when the value matches one license text and no word of it is left unexplained.</returns>
+    /// <remarks>
+    /// Stricter than reading a file. A license field has no place to report unexplained words, so a text with any stays
+    /// unresolved, and so does one that only names a license by URL or that several identifiers share.
+    /// </remarks>
+    public bool TryResolveLicenseText(ReadOnlySpan<byte> valueUtf8, out Utf8Slice normalized, out bool deprecated)
+    {
+        // Field values such as names and classifiers are shorter than a license text, and are not worth a match each.
+        const int MinimumTextBytes = 128;
+        if (textMatcher is not null
+            && valueUtf8.Length >= MinimumTextBytes
+            && textMatcher.TryIdentify(valueUtf8, out var identifier, out var kind, out var unexplained)
+            && kind == SpdxLicenseTextMatchKind.Template
+            && unexplained is { WordCount: 0 }
+            && licenseUtf8.TryGetValue(identifier, out normalized))
+        {
+            deprecated = deprecatedLicenses.Contains(identifier);
+            return true;
+        }
+
+        normalized = default;
+        deprecated = false;
+        return false;
     }
 
     /// <summary>

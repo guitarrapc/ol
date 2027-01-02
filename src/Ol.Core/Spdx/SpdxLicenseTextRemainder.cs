@@ -227,6 +227,8 @@ internal static class SpdxLicenseTextRemainder
             var first = hasYear && year - name <= 2 && !char.IsAsciiDigit(Word(name)[0]) && !char.IsAsciiDigit(Word(year - 1)[0]) ? year : name;
             // A script without capitals does not show which words are names.
             while (first < end && char.IsLetter(Word(first)[0]) && !char.IsUpper(Word(first)[0]) && !char.IsLower(Word(first)[0])) first++;
+            // "Jane Doe, all rights reserved": a sentence ends after these words, and they are not part of the name.
+            if (end - first >= 3 && IsReserved(end - 3, end)) end -= 3;
             return HoldsOnlyNames(first, end);
         }
 

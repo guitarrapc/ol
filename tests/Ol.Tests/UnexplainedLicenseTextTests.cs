@@ -71,6 +71,11 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("Copyright (c) 2015-2024 Example, Inc. and its affiliates. All rights reserved.")]
     [Arguments("Copyright (c) 2015 J. R. Doe, Example Inc., Example GmbH & Co. KG")]
     [Arguments("Copyright 2024 J. Doe and contributors. Copyright (c) 2020 John Doe. Portions Copyright 2019 X. All rights reserved. MIT License.\nCopyright 2024 J. van Doe\nCopyright 2024 Jane D. Doe, J. Doe <j@example.com>\nCopyright 2024 Yahoo! Inc. or its affiliates\nCopyright 2024 Example, Inc. dba Sentry\nCopyright 2024 Example, Inc. (aka Expo)\nCopyright 2024 Example Corp. <foo@example.com> (https://example.com) and contributors\nCopyright 2024 Example, z. s. p. o. and Institute of Science\nCopyright 2024 Example Inc. and the Example contributors\nCopyright Yahoo! Inc 2024\n(c) Example Corp 2024\nCopyright jane doe 2024\n(c) octocat 2024\n© alice 2024\nCopyright 2024 jane doe\nCopyright 37signals\nCopyright by the Example authors\nCopyright Example.com, Inc.\nCopyright Example Foundation and other contributors, <www.example.org>\nCopyright Contributors to the Example project\nCopyright jQuery Foundation\nCopyright 山田太郎")]
+    [Arguments("Copyright Jane Doe All rights reserved.")]
+    [Arguments("© Jane Doe, all rights reserved.")]
+    [Arguments("Copyright Jane Doe, 2024 All rights reserved.")]
+    [Arguments("(c) Jane Doe, 2024 All rights reserved.")]
+    [Arguments("Copyright all rights reserved")]
     [Arguments("Copyright The Example Authors\nCopyright by Jane Doe\nCopyright 2020 jane doe\n(c) 2024 Jane Doe\n© Jane Doe\n© Microsoft\n©Microsoft\nCopyright © Microsoft")]
     [Arguments($"{Notice}\nCopyright © 2020 John Doe\nPortions Copyright 2019 Example Ltd.\nAll rights reserved.")]
     public async Task TryIdentify_TitleNoticeAndAddress_AreExplained(string head)
@@ -149,6 +154,8 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("(c) Use after 2030 is prohibited", 6)]
     [Arguments("© Commercial use is prohibited", 4)]
     [Arguments("Copyright Commercial use is prohibited", 5)]
+    [Arguments("Copyright Jane Doe, all rights reserved. Commercial use is prohibited", 10)]
+    [Arguments("© Commercial use is prohibited, all rights reserved", 7)]
     [Arguments("St. Louis offices must pay", 5)]
     [Arguments("LLC members must pay", 4)]
     public async Task TryIdentify_SentenceAfterANotice_IsMeasuredLikeTheSentenceAlone(string sentence, int words)

@@ -136,6 +136,7 @@ internal static class ReportRenderer
         WriteEmptyInventoryText(writer, emptyInventory);
         WriteUnresolvedText(writer, inventory, components);
         UnidentifiedLicenseDocuments.WriteText(writer, inventory, components, UnidentifiedLicenseDocuments.Select(components));
+        PartlyExplainedLicenseDocuments.WriteText(writer, inventory, components, PartlyExplainedLicenseDocuments.Select(components));
     }
 
     private static void WriteEmptyInventoryText(IBufferWriter<byte> writer, bool emptyInventory)
@@ -292,6 +293,7 @@ internal static class ReportRenderer
         WriteEmptyInventoryMarkdown(writer, emptyInventory);
         WriteUnresolvedMarkdown(writer, inventory, components);
         UnidentifiedLicenseDocuments.WriteMarkdown(writer, inventory, components, UnidentifiedLicenseDocuments.Select(components));
+        PartlyExplainedLicenseDocuments.WriteMarkdown(writer, inventory, components, PartlyExplainedLicenseDocuments.Select(components));
     }
 
     /// <summary>Writes the report's input line. The text view states the same thing without the code span.</summary>
@@ -982,6 +984,18 @@ internal static class ReportRenderer
                     writer.WriteString("corpusVersion", artifact.CorpusVersion);
                     if (artifact.DeclaredPath.Length != 0) writer.WriteString("declaredPath", artifact.DeclaredPath);
                     if (artifact.Origin == PackageArtifactOrigin.RepositoryFile) writer.WriteString("origin", "repository-file");
+                    if (artifact.Unexplained is { } unexplained)
+                    {
+                        writer.WriteStartObject("unexplained");
+                        writer.WriteNumber("wordCount", unexplained.WordCount);
+                        if (unexplained.WordCount != 0)
+                        {
+                            writer.WriteNumber("line", unexplained.Line);
+                            writer.WriteString("text", unexplained.Text);
+                        }
+
+                        writer.WriteEndObject();
+                    }
                 }
 
                 break;

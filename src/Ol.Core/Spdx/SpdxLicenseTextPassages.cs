@@ -179,6 +179,20 @@ internal static class SpdxLicenseTextPassages
         return missing == 0;
     }
 
+    /// <summary>Marks the words that belong to one of a template's runs of <see cref="OwnLength"/> words.</summary>
+    /// <param name="foldedText">The folded document.</param>
+    /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
+    /// <param name="own">The template's runs, as <see cref="AddRuns"/> stores them.</param>
+    /// <param name="marks">The result, with one entry per word.</param>
+    public static void MarkRuns(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Span<bool> marks)
+    {
+        marks.Clear();
+        for (var start = 0; start + OwnLength <= marks.Length; start++)
+        {
+            if (Contains(own, HashRun(foldedText, wordBounds, start, OwnLength))) marks.Slice(start, OwnLength).Fill(true);
+        }
+    }
+
     private static ulong HashRun(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, int first, int length)
     {
         var hash = 0UL;

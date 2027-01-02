@@ -384,6 +384,8 @@ SPDX式を書かない代わりに、NuGetの旧`licenseUrl`やCycloneDXの`lice
 
 ライセンスを宣言しているパッケージは、同梱の`LICENSE`をolが判定できなくても、宣言どおりのライセンスになります。ただし、そのファイルを、宣言にないライセンスの本文を変更したものだとolが認識した場合（[条件](.github/docs/specs/spdx.md#contract-spdx-license-text-declared-url)）は`conflict`になり、`check`は不合格になります。どちらの場合も、そのファイルには宣言と違うライセンスが書かれている可能性があるため、scanのレポートは該当するコンポーネントを`Unidentified license documents`に一覧し、`check`は件数を表示します（一覧に載ったこと自体では合否は変わりません）。
 
+ライセンスの本文のほかに、別の文が書かれていることもあります（MITの本文の前の`Commercial use is prohibited.`など）。olはライセンスを判定したうえで、[どの規則でも説明できない文](.github/docs/specs/spdx.md#contract-spdx-license-text-unexplained)を記録し、`License documents with unexplained text`に一覧します。`check`は件数を表示し、ここでも合否は変わりません。olは、制限と無害な補足を区別できません。また、追加された条件をすべて見つけられるわけではありません。
+
 > [!TIP]
 > olは任意のリポジトリ内容をクロールしたり、ディレクトリ構成やライセンスファイルからライセンスを推測したりしません。
 

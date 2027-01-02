@@ -308,6 +308,18 @@ public sealed class SpdxLicenseIndex
         return dictionary.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>Finds the name SPDX gives to a license, or returns <see langword="null"/>.</summary>
+    /// <remarks>Searches every name, so a caller keeps the result.</remarks>
+    internal string? FindName(string licenseId)
+    {
+        foreach (var pair in licenseNames)
+        {
+            if (string.Equals(pair.Value, licenseId, StringComparison.Ordinal)) return pair.Key;
+        }
+
+        return null;
+    }
+
     /// <summary>Builds the name lookup, resolving the names SPDX gives to more than one identifier.</summary>
     /// <remarks>
     /// SPDX shares a name only between a deprecated identifier and the replacement that supersedes it —

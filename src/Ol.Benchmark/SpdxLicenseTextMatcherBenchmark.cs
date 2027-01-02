@@ -135,6 +135,10 @@ public class SpdxLicenseTextMatcherBenchmark
     [Benchmark]
     public bool MatchBundledCorpusDeclaredUrl() => bundledMatcher.TryMatch(apacheNotice, out _);
 
+    /// <summary>Identifies as the collectors do, which also measures what remains unexplained.</summary>
+    [Benchmark]
+    public bool ExplainBundledCorpusBsd() => bundledMatcher.TryIdentify(bsdText, out _, out _, out _);
+
     [Benchmark]
     public string ValidateBundledCorpus()
         => SpdxLicenseTextCorpus.Validate(bundledCorpus);

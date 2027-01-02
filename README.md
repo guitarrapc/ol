@@ -383,6 +383,8 @@ The same rule applies to a license document ol does read, such as the `LICENSE` 
 
 A package that declares a license keeps it when ol cannot identify the `LICENSE` file beside it, unless ol recognizes the file as a changed copy of a license the declaration does not name ([conditions](.github/docs/specs/spdx.md#contract-spdx-license-text-declared-url)). That is a `conflict`, which fails `check`. In both cases the scan report lists the component under `Unidentified license documents`, and `check` states how many there are without changing its result for that reason, because the file may hold a different license than the one declared.
 
+A file can also hold a license and further text, such as `Commercial use is prohibited.` in front of the MIT text. ol resolves the license, records the text that [no rule explains](.github/docs/specs/spdx.md#contract-spdx-license-text-unexplained), and lists the component under `License documents with unexplained text`. `check` states how many there are, again without changing its result. ol cannot tell a restriction from a harmless remark, and it does not find every added condition.
+
 > [!TIP]
 > ol does not crawl arbitrary repository contents or guess a license from repository layout or license files.
 

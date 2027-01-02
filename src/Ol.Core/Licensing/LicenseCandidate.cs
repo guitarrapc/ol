@@ -381,6 +381,7 @@ public sealed record SourceRepositoryEvidence(
 /// <param name="Origin">Where the document was read from, which decides what <paramref name="Path"/> is relative to.</param>
 /// <param name="Matcher">The stable matcher identifier.</param>
 /// <param name="CorpusVersion">The version of the SPDX template corpus used to classify the document.</param>
+/// <param name="Unexplained">What remains unexplained in an identified document, or <see langword="null"/> when that was not measured.</param>
 public sealed record PackageArtifactEvidence(
     string Artifact,
     string Path,
@@ -388,7 +389,8 @@ public sealed record PackageArtifactEvidence(
     string Matcher,
     string CorpusVersion,
     string DeclaredPath = "",
-    PackageArtifactOrigin Origin = PackageArtifactOrigin.Package)
+    PackageArtifactOrigin Origin = PackageArtifactOrigin.Package,
+    Spdx.UnexplainedLicenseText? Unexplained = null)
 {
     /// <summary>Creates provenance while hashing the exact document bytes once at the I/O boundary.</summary>
     /// <remarks>
@@ -396,7 +398,7 @@ public sealed record PackageArtifactEvidence(
     /// reviewer knows whether to look for a reproduced license text or for a declared license URL. A
     /// document that resolved nothing keeps the template matcher, because that is what was attempted.
     /// </remarks>
-    public static PackageArtifactEvidence Create(string artifact, string path, ReadOnlySpan<byte> content, string corpusVersion, string matcherId = "spdx-template", string declaredPath = "")
+    public static PackageArtifactEvidence Create(string artifact, string path, ReadOnlySpan<byte> content, string corpusVersion, string matcherId = "spdx-template", string declaredPath = "", Spdx.UnexplainedLicenseText? unexplained = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(artifact);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -404,6 +406,6 @@ public sealed record PackageArtifactEvidence(
         ArgumentException.ThrowIfNullOrWhiteSpace(matcherId);
         Span<byte> hash = stackalloc byte[32];
         System.Security.Cryptography.SHA256.HashData(content, hash);
-        return new PackageArtifactEvidence(artifact, path, Convert.ToHexStringLower(hash), matcherId, corpusVersion, declaredPath);
+        return new PackageArtifactEvidence(artifact, path, Convert.ToHexStringLower(hash), matcherId, corpusVersion, declaredPath, Unexplained: unexplained);
     }
 }

@@ -148,10 +148,10 @@ public static class NuGetRestoreArtifactCollector
                         var bytes = content.AsSpan(0, length);
                         var logicalPath = Path.GetRelativePath(packageDirectory, licensePath).Replace(Path.DirectorySeparatorChar, '/');
                         var artifact = components[componentIndex].Purl.ToString();
-                        var resolved = matcher.TryIdentify(SkipUtf8Bom(bytes), out var licenseId, out var matchKind);
+                        var resolved = matcher.TryIdentify(SkipUtf8Bom(bytes), out var licenseId, out var matchKind, out var unexplained);
                         var evidence = new LicenseEvidence(
                             LicenseEvidenceKind.PackageArtifact,
-                            PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, resolved ? matchKind.ToMatcherId() : "spdx-template", declaredPath));
+                            PackageArtifact: PackageArtifactEvidence.Create(artifact, logicalPath, bytes, matcher.CorpusVersion, resolved ? matchKind.ToMatcherId() : "spdx-template", declaredPath, unexplained));
                         LicenseCandidate candidate;
                         if (resolved)
                         {

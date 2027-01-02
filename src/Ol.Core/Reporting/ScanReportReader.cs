@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Ol.Core.Licensing;
+using Ol.Core.Spdx;
 
 namespace Ol.Core.Reporting;
 
@@ -803,13 +804,28 @@ public static class ScanReportReader
             return false;
         }
 
+        var depth = reader.CurrentDepth;
         var result = new List<ScanComponent>();
         var usageResult = new List<DependencyUsage>();
         while (reader.Read() && reader.TokenType == JsonTokenType.StartObject)
         {
             if (!TryReadComponent(ref reader, out var component, out var usage, out error)) return false;
+            // A value of an unexpected kind can leave the reader inside it. Going on would end the list early, and
+            // policy would pass a report whose remaining components it never saw.
+            if (reader.TokenType != JsonTokenType.EndObject || reader.CurrentDepth != depth + 1)
+            {
+                error = $"The report component at index {result.Count} holds a value of an unexpected kind.";
+                return false;
+            }
+
             result.Add(component);
             usageResult.Add(usage);
+        }
+
+        if (reader.TokenType != JsonTokenType.EndArray)
+        {
+            error = $"The report component at index {result.Count} must be an object.";
+            return false;
         }
 
         components = result.ToArray();
@@ -970,6 +986,7 @@ public static class ScanReportReader
         var documentPath = string.Empty;
         var documentDeclaredPath = string.Empty;
         var documentOrigin = PackageArtifactOrigin.Package;
+        UnexplainedLicenseText? documentUnexplained = null;
         var declared = false;
 
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -991,6 +1008,7 @@ public static class ScanReportReader
             else if (reader.ValueTextEquals("path"u8)) documentPath = ReadString(ref reader);
             else if (reader.ValueTextEquals("declaredPath"u8)) documentDeclaredPath = ReadString(ref reader);
             else if (reader.ValueTextEquals("origin"u8)) documentOrigin = ReadString(ref reader) == "repository-file" ? PackageArtifactOrigin.RepositoryFile : PackageArtifactOrigin.Package;
+            else if (reader.ValueTextEquals("unexplained"u8)) documentUnexplained = ReadUnexplainedText(ref reader);
             else
             {
                 reader.Read();
@@ -1005,7 +1023,7 @@ public static class ScanReportReader
             : new SourceRepositoryEvidence(string.Empty, string.Empty, null, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, licenseUrl);
         var packageArtifact = kind != LicenseEvidenceKind.PackageArtifact || documentPath.Length == 0
             ? null
-            : new PackageArtifactEvidence(string.Empty, documentPath, string.Empty, string.Empty, string.Empty, documentDeclaredPath, documentOrigin);
+            : new PackageArtifactEvidence(string.Empty, documentPath, string.Empty, string.Empty, string.Empty, documentDeclaredPath, documentOrigin, documentUnexplained);
 
         return new LicenseEvidence(
             kind,
@@ -1013,6 +1031,40 @@ public static class ScanReportReader
             SourceRepository: sourceRepository,
             DeclaredReference: declared ? new DeclaredLicenseReference(declaredKind, Utf8Slice.FromString(declaredValue)) : null,
             PackageArtifact: packageArtifact);
+    }
+
+    /// <summary>Reads what remains unexplained in a document. A value without a count states nothing, which is not the same as none.</summary>
+    private static UnexplainedLicenseText? ReadUnexplainedText(ref Utf8JsonReader reader)
+    {
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+        {
+            reader.Skip();
+            return null;
+        }
+
+        int? wordCount = null;
+        var line = 0;
+        var text = string.Empty;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("wordCount"u8)) wordCount = ReadCount(ref reader);
+            else if (reader.ValueTextEquals("line"u8)) line = ReadCount(ref reader) ?? 0;
+            else if (reader.ValueTextEquals("text"u8)) text = ReadString(ref reader);
+            else
+            {
+                reader.Read();
+                reader.Skip();
+            }
+        }
+
+        return wordCount is { } count ? new UnexplainedLicenseText(count, line, text) : null;
+
+        static int? ReadCount(ref Utf8JsonReader reader)
+        {
+            if (reader.Read() && reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var value) && value >= 0) return value;
+            reader.Skip();
+            return null;
+        }
     }
 
     private static SbomLicenseField ParseSbomField(string value) => value switch
@@ -1047,8 +1099,13 @@ public static class ScanReportReader
         return result.ToArray();
     }
 
+    /// <summary>Reads a string, or passes over a value of another kind as a whole and returns an empty one.</summary>
     private static string ReadString(ref Utf8JsonReader reader)
-        => reader.Read() && reader.TokenType == JsonTokenType.String ? reader.GetString() ?? string.Empty : string.Empty;
+    {
+        if (reader.Read() && reader.TokenType == JsonTokenType.String) return reader.GetString() ?? string.Empty;
+        reader.Skip();
+        return string.Empty;
+    }
 
     private static DependencyType ParseDependencyType(string value) => value switch
     {

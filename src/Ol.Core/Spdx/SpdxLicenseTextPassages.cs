@@ -60,14 +60,6 @@ internal static class SpdxLicenseTextPassages
         while (TryReadWord(text, ref index, out var word)) words.Add(word);
     }
 
-    /// <summary>Hashes consecutive words, given as <see cref="AddWords"/> adds them.</summary>
-    public static ulong Hash(ReadOnlySpan<ulong> words)
-    {
-        var hash = 0UL;
-        foreach (var word in words) hash = (hash * Multiplier) + word;
-        return hash;
-    }
-
     /// <summary>Creates an empty set of run hashes.</summary>
     /// <remarks>The set is an open-addressing table at most half full, in which zero marks a free slot.</remarks>
     public static ulong[] CreateSet() => new ulong[InitialSetLength];

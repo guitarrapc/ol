@@ -7,7 +7,7 @@ namespace Ol.Tests;
 /// <summary>Covers a document that holds the whole Apache-2.0 text and has something else in front of it or after it.</summary>
 /// <remarks>
 /// The template accepts neither, and the URL inside the text does not say what was added. Notices add no terms, so the
-/// document still resolves. Anything that can be a term leaves it unresolved.
+/// document still resolves. These tests name the texts that leave it unresolved. <see cref="CopyrightNoticeGrammarTests"/> covers the lines read as notices.
 /// </remarks>
 public sealed class LicenseTextWithNoticesTests
 {
@@ -90,6 +90,16 @@ public sealed class LicenseTextWithNoticesTests
     [Arguments("Copyright 2024 Example. COMMERCIAL USE PROHIBITED")]
     [Arguments("Copyright 2024 Example. All rights reserved. No Commercial Use")]
     [Arguments("Copyright 2024 Example: No Commercial Use")]
+    [Arguments("Copyright 2024 Example COMMERCIAL USE PROHIBITED")]
+    [Arguments("(c) pay authors")]
+    [Arguments("(c) compensate contributors")]
+    [Arguments("Copyright 2024 Example - pay authors")]
+    [Arguments("Copyright 2024 Example Inc. pay contributors")]
+    [Arguments("Copyright 2024 Example Inc. No Commercial Use.")]
+    [Arguments("Copyright. 2024 No Commercial Use.")]
+    [Arguments("Licensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file!\nExcept in compliance with the License?")]
+    [Arguments("Licensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file. Except in compliance with the License.")]
+    [Arguments("Copyright 2024 Example\n✗✗✗")]
     public async Task Identify_TermsAroundTheWholeText_ResolveNothing(string terms)
     {
         string[] documents =
@@ -106,15 +116,62 @@ public sealed class LicenseTextWithNoticesTests
     [Test]
     public async Task Identify_NoticeCutAfterAnyWord_ResolvesOnlyAtTheEndOfASentenceOrParagraph()
     {
-        var resolved = new List<string>();
+        var ends = new HashSet<int>();
+        var end = 0;
+        foreach (var last in new[] { "with the License.", "License at", "LICENSE-2.0", "implied.", "under the License." })
+        {
+            end = License.IndexOf(last, end, StringComparison.Ordinal) + last.Length;
+            ends.Add(end);
+        }
+
+        await Assert.That(ends.Max()).IsEqualTo(License.Length);
         for (var length = 1; length <= License.Length; length++)
         {
             if (length != License.Length && !char.IsWhiteSpace(License[length])) continue;
+            if (char.IsWhiteSpace(License[length - 1])) continue;
             // The whole notice in front lets the document name its license by URL wherever the second one is cut.
-            if (Identify($"{License}\n\n{Terms}\n\n{License[..length]}") == "Apache-2.0 Template 0") resolved.Add(License[..length].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[^1]);
+            var identified = Identify($"{License}\n\n{Terms}\n\n{License[..length]}");
+            await Assert.That(identified).IsEqualTo(ends.Contains(length) ? "Apache-2.0 Template 0" : "Apache-2.0 FailedText ").Because(License[..length]);
+        }
+    }
+
+    [Test]
+    [Arguments(". ")]
+    [Arguments("! ")]
+    [Arguments("?\n")]
+    [Arguments(": ")]
+    [Arguments(" not ")]
+    public async Task Identify_NoticeWithAMarkOrWordInsertedAnywhere_ResolvesNothing(string inserted)
+    {
+        var examined = 0;
+        for (var index = 1; index < License.Length; index++)
+        {
+            // Between two words on one line, where the notice itself has no mark.
+            if (License[index] != ' ' || !char.IsAsciiLetter(License[index - 1]) || !char.IsAsciiLetter(License[index + 1])) continue;
+            examined++;
+            await Assert.That(Identify($"{Terms}\n\n{License[..index]}{inserted}{License[(index + 1)..]}\n\n{License}")).IsEqualTo("Apache-2.0 FailedText ").Because(License[..index]);
         }
 
-        await Assert.That(string.Join(' ', resolved.Distinct())).IsEqualTo("License. at https://www.apache.org/licenses/LICENSE-2.0 implied.");
+        await Assert.That(examined).IsGreaterThan(40);
+    }
+
+    [Test]
+    public async Task Identify_ManyNotices_DoNotDependOnTheirNumberOrSide()
+    {
+        var notices = string.Concat(Enumerable.Repeat($"Copyright 2013-2017 Docker, Inc.\n----\n{License}\n\n", 20));
+
+        await Assert.That(Identify(notices + Terms)).IsEqualTo("Apache-2.0 Template 0");
+        await Assert.That(Identify($"{Terms}\n\n{notices}")).IsEqualTo("Apache-2.0 Template 0");
+        await Assert.That(Identify($"{notices}{Terms}\n\n{notices}")).IsEqualTo("Apache-2.0 Template 0");
+        await Assert.That(Identify($"{notices}No Commercial Use\n{notices}{Terms}")).IsEqualTo("Apache-2.0 FailedText ");
+    }
+
+    [Test]
+    public async Task Identify_NoticeInsideTheText_ResolvesNothing()
+    {
+        var middle = Terms.IndexOf("4. Redistribution", StringComparison.Ordinal);
+
+        await Assert.That(Identify($"{Terms[..middle]}\nCopyright 2024 Example\n\n{Terms[middle..]}\n\n{License}")).IsEqualTo("Apache-2.0 FailedText ");
     }
 
     [Test]

@@ -346,13 +346,13 @@ An identified document can hold words that are not part of the license, because 
 A word is license text when it belongs to 5 consecutive words of the template. The other words are judged line by line, wherever they stand, and these forms are explained:
 
 - **A title.** Every word is part of the identifier or the SPDX name, or is a common word such as `the`, `license`, `version` or `released under the terms of`. Other names of one license, such as `Expat`, count only for that license. `This software is not released under the MIT License` is not a title, because `not` is none of these.
-- **A copyright notice.** It names a holder or a year. A year is a number from 1900 to 2099, so `30 days` names none. With the year first, as in `Copyright 2024 Example`, the rest of the sentence is not read. Without one, or with the year later, every word has to be one that can belong to a name, so `© Commercial use is prohibited` is counted. Two words or fewer before a year can be written without capitals, as in `Copyright jane doe 2024`, and `(c)` alone needs a year because it also numbers a list item. It begins with `Copyright`, `(c)`, `©` or `All rights reserved`, which only title words or `Portions` may precede. Every sentence of the line, including one that begins with such a mark, has to be a notice or a title on its own, so `(c) Commercial use is prohibited` after a notice is counted. A sentence ends with `.`, `!` or `?` and whitespace, or with a mark such as `。` that needs no whitespace. The period of an initial or an abbreviation such as `Inc.` ends no sentence when every word up to the next end of a sentence can belong to a name: a word with a capital, a year, an address, a word such as `and` or `affiliates`, or the word in front of `authors` or `contributors`, as in `The containerd Authors`.
+- **A copyright notice.** It names a holder or a year. A year is a number from 1900 to 2099, so `30 days` names none. With the year first, as in `Copyright 2024 Example`, the rest of the sentence is not read. Without one, or with the year later, every word has to be one that can belong to a name, so `© Commercial use is prohibited` is counted. Two words or fewer before a year can be written without capitals, as in `Copyright jane doe 2024`, and `(c)` alone needs a year because it also numbers a list item. It begins with `Copyright`, `(c)`, `©` or `All rights reserved`, which only title words or `Portions` may precede. Every sentence of the line, including one that begins with such a mark, has to be a notice or a title on its own, so `(c) Commercial use is prohibited` after a notice is counted. A sentence ends with `.`, `!` or `?` and whitespace, or with a mark such as `。` that needs no whitespace. The period of an initial or an abbreviation such as `Inc.` ends no sentence when every word up to the next end of a sentence can belong to a name: a word with a capital, a year, an address, a word such as `and` or `affiliates`, or the word between `The` and `authors` or `contributors`, as in `The containerd Authors`.
 - **An address.** A web or mail address adds no words to a title and ends no notice.
 - **A name inside the license text.** At most 12 words without a second sentence, which share a line with the license text before or after them, as in `Neither the name of <name> nor the names of its contributors`. In the sample below, the longer passages in such places were sentences.
 
 Nothing is recorded for a document that identified no license or whose [text failed to match](#contract-spdx-license-text-declared-url), because none of it is confirmed. That differs from a recorded count of zero.
 
-In 2,863 license files from five ecosystems, 95 of the 2,393 measured files hold unexplained words. They include code under another license and dual licensing that the answer does not show, and also product names, author lists and remarks on where code comes from. Judged by their files and declared value alone, they belong to 112 of 3,406 package versions, 48 of which declare no license.
+In 2,863 license files from five ecosystems, 95 of the 2,392 measured files hold unexplained words. They include code under another license and dual licensing that the answer does not show, and also product names, author lists and remarks on where code comes from. Judged by their files and declared value alone, they belong to 112 of 3,405 package versions, 48 of which declare no license.
 
 A count of zero does not show that a document adds no condition:
 
@@ -372,7 +372,7 @@ A document that reproduces the text of the license its URL names has failed to m
 
 The name of such a license is kept, because the document is evidence about it. Its candidate has status `unknown`, keeps the identifier only as its raw value, and reports `license_not_recognized`. Alone it resolves nothing, and no allow-list admits it. When an expression resolves the component, the component is a `conflict` if that expression does not name the license. The listings are then compared with the expression and not with the failed text. When no expression resolves it, the component is a `conflict` if a [shared text](#contract-shared-text-agreement) beside it does not name the license, or if a listing without a relation holds no entry that does. Each listing is then read alone: a detected listing of `MIT` and `Apache-2.0` does not settle a declared one of `MIT` and `BSD-3-Clause`. An ambiguous component that names it passes only when the allow-list also holds it, and no baseline acknowledges it when the allow-list does not. Without this, a package that declares `MIT` and ships a changed `Apache-2.0` text would go from `conflict` to `matched` `MIT`, and a package that ships that text beside the GPL-3.0 text would pass where only the GPL is allowed. Beside an expression that names it, the expression stands and the document is listed as [unidentified](cli.md#contract-unidentified-documents).
 
-This gives up answers that were right. Those 58 files were read: none adds a restriction, and two reword a term. In the same sample, 41 files fail today, and 15 package versions without a declaration depend on them, judged by their files alone. A component that declares its license still resolves. Before this rule, such a document resolved nothing only when it also held 16 consecutive words that were not in the text, so `Commercial use is prohibited.` after the `Apache-2.0` text, or a grant rewritten to be non-commercial, still resolved `Apache-2.0`.
+This gives up answers that were right. Those 58 files were read: none adds a restriction, and two reword a term. In the same sample, 42 files fail today, and 15 package versions without a declaration depend on them, judged by their files alone. A component that declares its license still resolves. Before this rule, such a document resolved nothing only when it also held 16 consecutive words that were not in the text, so `Commercial use is prohibited.` after the `Apache-2.0` text, or a grant rewritten to be non-commercial, still resolved `Apache-2.0`.
 
 The rule has these limits:
 
@@ -384,16 +384,48 @@ The rule has these limits:
 
 When a document that names a license by URL fails to match its text, notices are removed from its start and its end, and what is left is matched again as a document of its own. Many `Apache-2.0` files put a copyright line and the license's own notice in place of the appendix, or a copyright line in front of the title, and the template has no place for either. This is a decision of Ol.
 
-Removing notices never decides the answer. Every rule of a match applies to what is left, including [shared texts](#contract-spdx-license-text-shared) and [passages of another license](#contract-spdx-license-text-single-answer), and it has to resolve to the license the URL names. Only two forms are removed, each as a whole:
+```text
+Document = { Notice } LicenseBody { Notice }
+Notice   = CopyrightLine | OptionalBlock
+```
 
-- **A block of the license's own optional text**: a sentence, or a paragraph such as a heading, that the template marks as optional. `Apache-2.0` marks its title and its appendix, which holds the notice. `you may not use this file` without the rest of its sentence is not such a block and stays.
-- **A copyright line.** A mark, then only names and years. It needs a year, or ends with `authors` or `contributors`. A web address, the word `license`, and a second sentence other than `All rights reserved` are not part of one.
+- Only whole notices at the start and the end are removed. Blank lines, rules such as `----`, and comment marks between them are passed over. Any other character stays, and the template refuses it.
+- The rest has to match as any document does, including [shared texts](#contract-spdx-license-text-shared) and [passages of another license](#contract-spdx-license-text-single-answer), and to resolve to the license the URL names. Removing a notice never decides the answer.
+- `--strict` removes nothing.
 
-These rules are separate from the ones that [explain words for a reader](#contract-spdx-license-text-unexplained). Lesson learned: the first version decided with those rules, made stricter. It resolved `Apache-2.0` for a text followed by a cut-off notice, by `This software is licensed under the Expat License.`, or by `(c) No Commercial Use`. A rule that shows words may explain too much. A rule that decides has to refuse what it does not know.
+An `OptionalBlock` is a sentence, or a paragraph such as a heading, that the template of the license marks as optional. `Apache-2.0` marks its title and its appendix, which holds the notice. The words and the punctuation between them have to be the same, and the document may end no sentence inside it. Only line breaks, quotation marks, brackets and comment marks may differ. So a notice that is cut off after `you may not use this file`, or split there by a period, stays.
 
-In 2,863 license files, 33 files resolve again, 29 as `Apache-2.0` and 4 as `Unlicense`. No other answer changed. 34 package versions without a declaration depend on them. Files that stay unresolved although they hold the whole text include a list of other licenses for parts of the code, an exception to the license, a reworded notice, a copyright line with a web address, and a holder such as `2014-2024 xarray Developers` without a copyright mark.
+A `CopyrightLine` has to fit this grammar up to its last character:
 
-Known limit: words with capitals in a copyright line cannot be told from a name, so `Copyright 2024 Example COMMERCIAL USE PROHIBITED` is removed as one.
+```ebnf
+CopyrightLine = Mark, ( Years, [ Holder ] | Project ), [ "." | "," ], [ "All rights reserved", [ "." ] ] ;
+Mark          = "Copyright", [ Sign ] | Sign, [ "Copyright" ] ;
+Sign          = "©" | "(c)" ;
+Years         = YearRange, { ",", YearRange }, [ "," ] ;
+YearRange     = Year, [ ( "-" | "–" ), [ Year | "present" ] ] ;
+Holder        = Project
+              | [ "The" ], NameWord, 3 * [ NameWord ], Role
+              | [ "The" ], NameWord, 3 * [ NameWord ], [ "," ], Organization, [ "." ], [ Further ]
+              | [ "The" ], NameWord, [ NameWord ], [ Further ] ;
+Project       = "The", Identifier, Role ;
+Role          = "Authors" | "Contributors" | "Developers" | "Team" ;
+Organization  = "Inc" | "Ltd" | "Limited" | "LLC" | "Corp" | "Corporation" | "Co" | "Company"
+              | "GmbH" | "AG" | "S.A" | "B.V" | "Foundation" ;
+Further       = "and", [ "its" | "the" | "other" ], ( "Authors" | "Contributors" | "Affiliates" | "Subsidiaries" | "Others" ) ;
+```
+
+- Only `Organization` depends on case. A `Year` is from 1900 to 2099.
+- A `NameWord` begins with a capital and not with `Licen`, because that names a license. An `Identifier` can be written without one, as in `The fast_float authors`, and only there.
+- After `(c)` alone a year is required, because `(c)` also numbers an item of a list.
+- A holder that no `Role` or `Organization` shows to be one has at most two words. Three are enough for a condition such as `COMMERCIAL USE PROHIBITED`.
+
+The grammar is closed: a form that is missing costs an answer and accepts nothing wrong. Before adding one, show which real files need it and which conditions it would also accept.
+
+In 2,863 license files, 32 files resolve again, 28 as `Apache-2.0` and 4 as `Unlicense`. No other answer changed. 34 package versions without a declaration depend on them. Files that stay unresolved although they hold the whole text include a list of other licenses for parts of the code, an exception to the license, a reworded notice, a copyright line with a web address, a holder of three words, and a holder such as `2014-2024 xarray Developers` without a copyright mark.
+
+Known limit: a grammar reads forms and not meanings. A condition that has the form of a holder, such as `Copyright 2024 Noncommercial Only`, is removed, and the report does not show it either.
+
+Lesson learned: two versions asked whether each word can belong to a name. The first reused the rules that [explain words for a reader](#contract-spdx-license-text-unexplained), and resolved `Apache-2.0` for a text followed by a cut-off notice, by `This software is licensed under the Expat License.`, or by `(c) No Commercial Use`. The second had rules of its own, and still removed `(c) pay authors` and `Copyright 2024 Example Inc. No Commercial Use`. A list of words that are allowed or forbidden has no end. A rule that decides has to read the whole line and refuse what it does not name.
 
 This exists because reproducing a license text and pointing at it are both declarations, and recognizing only the first made the second invisible to the ambiguity rule rather than merely unrecognized. A `LICENSE` file that carries the Apache-2.0 notice paragraph and the canonical Apache URL states its license as plainly as one that reproduces the text. The reverse case is what makes it necessary: xunit 2.4.1 ships a `license.txt` that puts the project under Apache-2.0 in notice form and then quotes MIT in full for imported code in one subdirectory. Reading templates alone found exactly one identifier there and reported the package as MIT, which is both wrong and the failure mode the single-identifier requirement exists to prevent. GitHub's own license API answers `NOASSERTION` for that file.
 

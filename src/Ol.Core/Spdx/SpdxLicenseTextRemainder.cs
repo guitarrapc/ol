@@ -284,9 +284,10 @@ internal static class SpdxLicenseTextRemainder
             if (value.Length == 1 && text[bounds[(word * 2) + 1]..].StartsWith(".")) return true;
             // "Amazon.com", whose period stands between two words without a space.
             if (Before(word) is ".") return true;
-            // "The containerd Authors" and "The fast_float authors"
+            // "The containerd Authors" and "The fast_float authors". Without "The", the word can be a verb.
+            var project = word != 0 && Before(word) is "_" ? word - 1 : word;
             var authors = word + 1 < end && Before(word + 1) is "_" ? word + 2 : word + 1;
-            if (authors < end && Before(authors) is " " && (Is(authors, "authors") || Is(authors, "contributors"))) return true;
+            if (project != 0 && Is(project - 1, "the") && Before(project) is " " && authors < end && Before(authors) is " " && (Is(authors, "authors") || Is(authors, "contributors"))) return true;
             // A number alone is no name, as in "30 days", but "37signals" is one.
             if (char.IsAsciiDigit(value[0])) return IsYear(value) || value.IndexOfAnyExceptInRange('0', '9') >= 0;
             // The capital can stand later, as in "jQuery".

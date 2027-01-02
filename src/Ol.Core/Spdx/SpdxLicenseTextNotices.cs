@@ -1,61 +1,67 @@
-using System.Runtime.InteropServices;
-
 namespace Ol.Core.Spdx;
 
 /// <summary>Removes notices from both ends of a document, so that the rest can be matched like any other document.</summary>
 /// <remarks>
-/// This type never decides what a document resolves. It removes only whole blocks of two forms, and whatever it does
-/// not know stays in the document, where the template refuses it. It shares no rule with
-/// <see cref="SpdxLicenseTextRemainder"/>, which shows words to a reader and may therefore explain too much.
+/// This type never decides what a document resolves. It removes a whole line that <see cref="CopyrightNoticeGrammar"/>
+/// reads, or a whole block of the license's own optional text, and passes over blank lines and rules. Everything else
+/// stays in the document, where the template refuses it. It shares no rule with <see cref="SpdxLicenseTextRemainder"/>,
+/// which shows words to a reader and may therefore explain too much.
 /// </remarks>
 internal static class SpdxLicenseTextNotices
 {
-    /// <summary>The words without capitals that can stand between or after the names of holders.</summary>
-    private static readonly string[] JoiningWords = ["and", "or", "the", "of", "de", "van", "von", "by", "its", "team", "authors", "contributors", "affiliates", "others", "present"];
+    /// <summary>The characters that only decorate a text: a rule, a code fence, or the start of a comment line.</summary>
+    private const string Decoration = "-=*_#~`/;|>";
 
-    /// <summary>The words that end in a period inside a name.</summary>
-    private static readonly string[] Abbreviations = ["inc", "ltd", "co", "corp", "llc", "jr", "sr", "gmbh"];
+    /// <summary>The characters that a document can write in another way, or leave out, inside the license's own text.</summary>
+    private const string Enclosing = "()[]{}<>\"'`“”‘’*";
 
-    /// <summary>The characters that can stand between the words of a name.</summary>
-    private const string NameSeparators = " \t.,-–&'’()/+_©";
-
-    /// <summary>The text blocks that a template marks as optional, each up to the end of its sentence or paragraph.</summary>
-    /// <param name="Blocks">The hash of the words of each block.</param>
+    /// <summary>The blocks of text that a template marks as optional, each a sentence or a paragraph.</summary>
+    /// <param name="Blocks">The hash of the words and the punctuation of each block, without the punctuation that ends it.</param>
     /// <param name="MaximumWords">The number of words of the longest block.</param>
     public sealed record OptionalText(HashSet<ulong> Blocks, int MaximumWords);
 
-    /// <summary>Divides the optional text of a template into sentences. A blank line ends one as well, as it does below a heading, unless the document writes both parts in one line.</summary>
+    /// <summary>Divides the optional text of a template into blocks.</summary>
+    /// <remarks>
+    /// A blank line ends a block as the end of a sentence does, because a heading has no period. A document that writes
+    /// both parts in one line shows no such end, so the blocks that only sentences divide are added as well.
+    /// </remarks>
     public static OptionalText CreateOptionalText(List<string> parts)
     {
         var blocks = new HashSet<ulong>();
         var maximum = 0;
-        var words = new List<ulong>();
+        var bounds = new List<int>();
         foreach (var part in parts)
         {
-            Add(part, endsAtBlankLine: true);
-            Add(part, endsAtBlankLine: false);
+            var folded = new char[part.Length];
+            SpdxLicenseTemplateProgram.Fold(part, folded);
+            bounds.Clear();
+            for (var index = 0; index < folded.Length; index++)
+            {
+                if (!SpdxLicenseTemplateProgram.IsWordPart(folded[index])) continue;
+                bounds.Add(index);
+                while (index < folded.Length && SpdxLicenseTemplateProgram.IsWordPart(folded[index])) index++;
+                bounds.Add(index);
+            }
+
+            var document = new Document(part, folded, bounds.ToArray());
+            Add(document, endsAtBlankLine: true);
+            Add(document, endsAtBlankLine: false);
         }
 
         return new OptionalText(blocks, maximum);
 
-        void Add(string part, bool endsAtBlankLine)
+        void Add(Document document, bool endsAtBlankLine)
         {
-            var start = 0;
-            for (var index = 0; index <= part.Length; index++)
+            for (var start = 0; start < document.Count;)
             {
-                if (index < part.Length && !EndsSentenceAt(part, index) && !(endsAtBlankLine && EndsParagraphAt(part, index))) continue;
-                words.Clear();
-                SpdxLicenseTextPassages.AddWords(part.AsSpan(start, index - start), words);
-                start = index;
-                if (words.Count == 0) continue;
-                blocks.Add(SpdxLicenseTextPassages.Hash(CollectionsMarshal.AsSpan(words)));
-                maximum = Math.Max(maximum, words.Count);
+                var hash = document.HashWord(start);
+                var end = start + 1;
+                for (; end < document.Count && !document.EndsSentence(end) && !(endsAtBlankLine && document.BreaksParagraph(end)); end++) hash = document.Append(hash, end);
+                blocks.Add(hash);
+                maximum = Math.Max(maximum, end - start);
+                start = end;
             }
         }
-
-        static bool EndsSentenceAt(string text, int index) => index > 0 && char.IsWhiteSpace(text[index]) && EndsSentence(text.AsSpan(index - 1, 2));
-
-        static bool EndsParagraphAt(string text, int index) => index > 0 && text[index] == '\n' && text[index - 1] == '\n';
     }
 
     /// <summary>Finds the part of a document that is left without the notices at its start and its end.</summary>
@@ -68,41 +74,14 @@ internal static class SpdxLicenseTextNotices
     public static bool TryRemove(ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, OptionalText optional, out Range rest)
     {
         var document = new Document(text, foldedText, wordBounds);
-        var count = wordBounds.Length / 2;
         var first = 0;
-        while (first < count && document.FindNoticeEnd(first, count, optional) is > 0 and var end) first = end;
-        var last = count;
+        while (first < document.Count && document.FindNoticeEnd(first, optional) is > 0 and var end) first = end;
+        var last = document.Count;
         while (last > first && document.FindNoticeStart(first, last, optional) is >= 0 and var start) last = start;
         rest = default;
-        if (first == last || (first == 0 && last == count)) return false;
-
-        // Marks around the first and the last word, such as a quotation mark or a period, belong to them.
-        var from = first == 0 ? 0 : wordBounds[(first * 2) - 1];
-        var to = last == count ? text.Length : wordBounds[last * 2];
-        var head = text[from..wordBounds[first * 2]];
-        if (first != 0) from += SkipNoticeEnd(head);
-        var tail = text[wordBounds[(last * 2) - 1]..to];
-        if (last != count && tail.IndexOf('\n') is >= 0 and var newLine) to = wordBounds[(last * 2) - 1] + newLine;
-        rest = from..to;
+        if (first == last || (first == 0 && last == document.Count)) return false;
+        rest = (first == 0 ? 0 : document.StartOf(first))..(last == document.Count ? text.Length : document.EndOf(last - 1));
         return true;
-
-        static int SkipNoticeEnd(ReadOnlySpan<char> gap)
-        {
-            var line = gap.LastIndexOf('\n');
-            if (line >= 0) return line + 1;
-            var space = gap.IndexOfAny(" \t");
-            return space < 0 ? 0 : space;
-        }
-    }
-
-    private static bool EndsSentence(ReadOnlySpan<char> gap)
-    {
-        for (var index = 0; index + 1 < gap.Length; index++)
-        {
-            if (gap[index] is '.' or '!' or '?' && (char.IsWhiteSpace(gap[index + 1]) || gap[index + 1] == ')')) return true;
-        }
-
-        return false;
     }
 
     private readonly ref struct Document(ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> bounds)
@@ -111,45 +90,68 @@ internal static class SpdxLicenseTextNotices
         private readonly ReadOnlySpan<char> foldedText = foldedText;
         private readonly ReadOnlySpan<int> bounds = bounds;
 
-        private ReadOnlySpan<char> Word(int word) => text[bounds[word * 2]..bounds[(word * 2) + 1]];
+        public int Count => bounds.Length / 2;
 
-        private bool Is(int word, string value) => Word(word).Equals(value, StringComparison.OrdinalIgnoreCase);
+        /// <summary>Gets the characters between a word and the one before it, or up to the end of the text.</summary>
+        private ReadOnlySpan<char> Before(int word) => text[(word == 0 ? 0 : bounds[(word * 2) - 1])..(word == Count ? text.Length : bounds[word * 2])];
 
-        /// <summary>Gets the characters between a word and the one before it.</summary>
-        private ReadOnlySpan<char> Before(int word) => text[(word == 0 ? 0 : bounds[(word * 2) - 1])..bounds[word * 2]];
+        public ulong HashWord(int word) => SpdxLicenseTextPassages.HashWord(foldedText[bounds[word * 2]..bounds[(word * 2) + 1]]);
 
-        private ulong HashWord(int word) => SpdxLicenseTextPassages.HashWord(foldedText[bounds[word * 2]..bounds[(word * 2) + 1]]);
+        /// <summary>Adds the punctuation in front of a word, and the word, to the hash of the words before it.</summary>
+        public ulong Append(ulong hash, int word) => (((hash * SpdxLicenseTextPassages.Multiplier) + HashPunctuation(Before(word))) * SpdxLicenseTextPassages.Multiplier) + HashWord(word);
 
-        private bool BreaksLine(int word) => word * 2 == bounds.Length || word == 0 || Before(word).IndexOfAny('\n', '\r') >= 0;
+        private bool BreaksLine(int word) => word == 0 || word == Count || Before(word).IndexOfAny('\n', '\r') >= 0;
 
-        /// <summary>Tests whether a block can begin at a word, and the one before it can end there.</summary>
-        private bool IsBoundary(int word) => BreaksLine(word) || EndsSentence(Before(word));
+        public bool BreaksParagraph(int word)
+        {
+            var gap = Before(word);
+            var line = gap.IndexOf('\n');
+            return line >= 0 && gap[(line + 1)..].IndexOf('\n') is >= 0 and var next && gap.Slice(line + 1, next).IsWhiteSpace();
+        }
+
+        /// <summary>Tests whether a sentence ends in front of a word: a mark, and whitespace or a closing mark after it.</summary>
+        public bool EndsSentence(int word)
+        {
+            var gap = Before(word);
+            for (var index = 0; index + 1 < gap.Length; index++)
+            {
+                if (gap[index] is '.' or '!' or '?' && (char.IsWhiteSpace(gap[index + 1]) || Enclosing.Contains(gap[index + 1]))) return true;
+            }
+
+            return false;
+        }
 
         /// <summary>Gets the word after the notice that begins at a word, or a negative number when none does.</summary>
-        public int FindNoticeEnd(int start, int count, OptionalText optional)
+        public int FindNoticeEnd(int start, OptionalText optional)
         {
+            if (!BreaksLine(start) && !EndsSentence(start)) return -1;
             var hash = 0UL;
-            for (var end = start + 1; end <= count && end - start <= optional.MaximumWords; end++)
+            for (var end = start + 1; end <= Count && end - start <= optional.MaximumWords; end++)
             {
-                hash = (hash * SpdxLicenseTextPassages.Multiplier) + HashWord(end - 1);
-                if (IsBoundary(end) && optional.Blocks.Contains(hash)) return end;
+                hash = end == start + 1 ? HashWord(start) : Append(hash, end - 1);
+                if ((BreaksLine(end) || EndsSentence(end)) && IsPassed(start) && IsPassed(end) && optional.Blocks.Contains(hash)) return end;
+                if (EndsSentence(end)) break;
             }
 
             var lineEnd = start + 1;
             while (!BreaksLine(lineEnd)) lineEnd++;
-            return lineEnd <= count && BreaksLine(start) && IsCopyrightNotice(start, lineEnd) ? lineEnd : -1;
+            return BreaksLine(start) && IsCopyrightNotice(start, lineEnd) ? lineEnd : -1;
         }
 
         /// <summary>Gets the first word of the notice that ends before a word, or a negative number when none does.</summary>
         public int FindNoticeStart(int first, int end, OptionalText optional)
         {
+            if (!BreaksLine(end) && !EndsSentence(end)) return -1;
             var hash = 0UL;
             var power = 1UL;
             for (var start = end - 1; start >= first && end - start <= optional.MaximumWords; start--)
             {
                 hash += HashWord(start) * power;
                 power *= SpdxLicenseTextPassages.Multiplier;
-                if (IsBoundary(start) && optional.Blocks.Contains(hash)) return start;
+                if ((BreaksLine(start) || EndsSentence(start)) && IsPassed(start) && IsPassed(end) && optional.Blocks.Contains(hash)) return start;
+                if (EndsSentence(start)) break;
+                hash += HashPunctuation(Before(start)) * power;
+                power *= SpdxLicenseTextPassages.Multiplier;
             }
 
             var lineStart = end - 1;
@@ -157,65 +159,68 @@ internal static class SpdxLicenseTextNotices
             return lineStart >= first && BreaksLine(end) && IsCopyrightNotice(lineStart, end) ? lineStart : -1;
         }
 
-        /// <summary>
-        /// Tests whether a line is one copyright notice: a mark, then only names and years. It needs a year or has to name
-        /// authors or contributors, because "(c)" also numbers a list item and "Copyright" also begins a sentence.
-        /// </summary>
+        /// <summary>Gets where the rest of a document begins after notices that end in front of a word.</summary>
+        public int StartOf(int word)
+        {
+            var gap = Before(word);
+            return bounds[word * 2] - gap.Length + (gap.LastIndexOf('\n') is >= 0 and var line ? line + 1 : TailLength(gap));
+        }
+
+        /// <summary>Gets where the rest of a document ends before notices that begin after a word.</summary>
+        public int EndOf(int word) => bounds[(word * 2) + 1] + TailLength(Before(word + 1));
+
+        /// <summary>Tests whether a line, with the marks in front of its first word and after its last one, is a copyright notice.</summary>
         private bool IsCopyrightNotice(int start, int end)
         {
-            var name = start;
-            while (name < end && IsMark(name)) name++;
-            // The sign is not a word, so the name after it is the marked word itself.
-            if (name == start && !HoldsSign(Before(start))) return false;
-            if (end - name >= 3 && Is(end - 3, "all") && Is(end - 2, "rights") && Is(end - 1, "reserved")) end -= 3;
-            if (name == end) return false;
-            var hasYear = false;
-            for (var word = name; word < end; word++)
+            var head = Before(start);
+            var from = head.LastIndexOfAny('\n', '\r') + 1;
+            var tail = Before(end);
+            var to = tail.IndexOfAny('\n', '\r');
+            if (to < 0) to = tail.Length;
+            // What stands between this line and the words around it belongs to neither.
+            var ended = start == 0 ? 0 : Math.Min(from, TailLength(head));
+            if (!IsDecoration(head[ended..from]) || !IsDecoration(tail[to..])) return false;
+            var notice = text[(bounds[start * 2] - head.Length + from)..(bounds[(end * 2) - 1] + to)];
+            return CopyrightNoticeGrammar.IsNotice(notice.TrimStart().TrimStart(Decoration));
+        }
+
+        /// <summary>Tests whether the characters in front of a word only end one block, decorate, and begin the next.</summary>
+        private bool IsPassed(int word)
+        {
+            var gap = Before(word);
+            var tail = word == 0 ? default : gap[..TailLength(gap)];
+            foreach (var character in tail)
             {
-                if (word > start && Before(word).IndexOfAnyExcept(NameSeparators) >= 0) return false;
-                if (word > name && EndsSentence(Before(word)) && !EndsInAbbreviation(word - 1)) return false;
-                if (IsYear(Word(word))) hasYear = true;
-                else if (!IsName(word, end)) return false;
+                if (!(character is '.' or '/' || Enclosing.Contains(character) || (character == '!' && tail.EndsWith("!)")))) return false;
             }
 
-            return hasYear || Is(end - 1, "authors") || Is(end - 1, "contributors");
+            var rest = gap[tail.Length..];
+            return rest.IndexOfAnyExcept(" \t\r\n" + Decoration + Enclosing) < 0;
         }
 
-        private bool IsMark(int word)
-            => Is(word, "copyright") || (Is(word, "c") && Before(word).EndsWith("(") && text[bounds[(word * 2) + 1]..].StartsWith(")"));
+        private static bool IsDecoration(ReadOnlySpan<char> characters) => characters.IndexOfAnyExcept(" \t\r\n" + Decoration) < 0;
 
-        private static bool HoldsSign(ReadOnlySpan<char> gap) => gap[(gap.LastIndexOfAny('\n', '\r') + 1)..].Contains('©');
-
-        private bool EndsInAbbreviation(int word)
+        /// <summary>Gets the length of the marks that directly follow a word.</summary>
+        private static int TailLength(ReadOnlySpan<char> gap)
         {
-            var value = Word(word);
-            return (value.Length == 1 && char.IsUpper(value[0])) || IsOneOf(value, Abbreviations);
+            var length = 0;
+            while (length < gap.Length && !char.IsWhiteSpace(gap[length])) length++;
+            return length;
         }
 
-        private bool IsName(int word, int end)
+        /// <summary>Hashes the punctuation between two words, without whitespace, enclosing marks and the start of a comment line.</summary>
+        private static ulong HashPunctuation(ReadOnlySpan<char> gap)
         {
-            var value = Word(word);
-            // A name that holds this word is the name of a license.
-            if (value.StartsWith("licen", StringComparison.OrdinalIgnoreCase)) return false;
-            if (char.IsUpper(value[0]) || value.IndexOfAnyInRange('A', 'Z') >= 0 || IsOneOf(value, JoiningWords)) return true;
-            // "Determined.ai"
-            if (Before(word) is ".") return true;
-            // "The containerd Authors" and "The fast_float authors"
-            var next = word + 1 < end && Before(word + 1) is "_" ? word + 2 : word + 1;
-            return next == end - 1 && (Is(next, "authors") || Is(next, "contributors"));
-        }
-
-        private static bool IsYear(ReadOnlySpan<char> word)
-            => word.Length == 4 && (word.StartsWith("19") || word.StartsWith("20")) && char.IsAsciiDigit(word[2]) && char.IsAsciiDigit(word[3]);
-
-        private static bool IsOneOf(ReadOnlySpan<char> word, string[] words)
-        {
-            foreach (var candidate in words)
+            var hash = 0UL;
+            var startsLine = false;
+            foreach (var character in gap)
             {
-                if (word.Equals(candidate, StringComparison.OrdinalIgnoreCase)) return true;
+                startsLine |= character is '\n' or '\r';
+                if (char.IsWhiteSpace(character) || Enclosing.Contains(character) || (startsLine && Decoration.Contains(character))) continue;
+                hash = (hash * SpdxLicenseTextPassages.Multiplier) + character;
             }
 
-            return false;
+            return hash;
         }
     }
 }

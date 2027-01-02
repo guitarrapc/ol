@@ -70,7 +70,7 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments($"{Notice} <jane@example.com> (https://example.com/?a=b)")]
     [Arguments("Copyright (c) 2015-2024 Example, Inc. and its affiliates. All rights reserved.")]
     [Arguments("Copyright (c) 2015 J. R. Doe, Example Inc., Example GmbH & Co. KG")]
-    [Arguments("Copyright 2024 J. Doe and contributors. Copyright (c) 2020 John Doe. Portions Copyright 2019 X. All rights reserved. MIT License.\nCopyright 2024 J. van Doe\nCopyright 2024 Jane D. Doe, J. Doe <j@example.com>\nCopyright 2024 Yahoo! Inc. or its affiliates\nCopyright 2024 Example, Inc. dba Sentry\nCopyright 2024 Example, Inc. (aka Expo)\nCopyright 2024 Example Corp. <foo@example.com> (https://example.com) and contributors\nCopyright 2024 Example, z. s. p. o. and Institute of Science\nCopyright 2024 Example Inc. and the Example contributors")]
+    [Arguments("Copyright 2024 J. Doe and contributors. Copyright (c) 2020 John Doe. Portions Copyright 2019 X. All rights reserved. MIT License.\nCopyright 2024 J. van Doe\nCopyright 2024 Jane D. Doe, J. Doe <j@example.com>\nCopyright 2024 Yahoo! Inc. or its affiliates\nCopyright 2024 Example, Inc. dba Sentry\nCopyright 2024 Example, Inc. (aka Expo)\nCopyright 2024 Example Corp. <foo@example.com> (https://example.com) and contributors\nCopyright 2024 Example, z. s. p. o. and Institute of Science\nCopyright 2024 Example Inc. and the Example contributors\nCopyright Yahoo! Inc 2024\n(c) Example Corp 2024")]
     [Arguments("Copyright The Example Authors\nCopyright by Jane Doe\nCopyright 2020 jane doe\n(c) 2024 Jane Doe\n© Jane Doe\n© Microsoft\n©Microsoft\nCopyright © Microsoft")]
     [Arguments($"{Notice}\nCopyright © 2020 John Doe\nPortions Copyright 2019 Example Ltd.\nAll rights reserved.")]
     public async Task TryIdentify_TitleNoticeAndAddress_AreExplained(string head)
@@ -132,6 +132,13 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("Co-branding is prohibited", 4)]
     [Arguments("Al distribuir este software debe pagar", 6)]
     [Arguments("Non-commercial use only", 4)]
+    [Arguments("Non-Commercial use only", 4)]
+    [Arguments("LLC, LLP and corporate users must pay", 7)]
+    [Arguments("LLC and other businesses must pay", 6)]
+    [Arguments("And its users must pay", 5)]
+    [Arguments("Copyright notices must be displayed for 30 days", 8)]
+    [Arguments("(c) Commercial use is prohibited after 30 days", 8)]
+    [Arguments("(c) Commercial use is prohibited until 2030", 7)]
     [Arguments("St. Louis offices must pay", 5)]
     [Arguments("LLC members must pay", 4)]
     public async Task TryIdentify_SentenceAfterANotice_IsMeasuredLikeTheSentenceAlone(string sentence, int words)
@@ -161,6 +168,8 @@ public sealed class UnexplainedLicenseTextTests
     [Arguments("Copyright 2024 Jane Doe. ")]
     [Arguments("J. and the ")]
     [Arguments("al. and ")]
+    [Arguments("Inc. a@b.co Foo ")]
+    [Arguments("x. (c) Foo and ")]
     public async Task TryIdentify_NoticesRepeatedInOneLine_AreReadInLinearTime(string repeated)
     {
         var watch = Stopwatch.StartNew();

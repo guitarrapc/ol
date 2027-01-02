@@ -35,11 +35,12 @@ internal static class SpdxLicenseTextRemainder
     /// <summary>The words that end in a period inside a name.</summary>
     private static readonly string[] Abbreviations = ["inc", "ltd", "co", "coop", "corp", "llc", "jr", "sr", "dr", "st", "pty", "pte", "gmbh", "kg", "plc", "al"];
 
-    /// <summary>The words without capitals that stand inside a name or join two of them.</summary>
-    private static readonly string[] NameConnectors = ["and", "or", "et", "de", "del", "der", "van", "von", "du", "da", "di", "dos", "la", "le", "el", "al", "bin", "ten", "dba", "aka", "the"];
-
-    /// <summary>The words without capitals that stand for holders after <see cref="NameConnectors"/>, as in "and its affiliates".</summary>
-    private static readonly string[] HolderWords = ["contributors", "others", "other", "its", "affiliates", "subsidiaries", "individual"];
+    /// <summary>The words without capitals that stand inside a name, join two of them, or stand for holders, as in "and its affiliates".</summary>
+    private static readonly string[] NameWords =
+    [
+        "and", "or", "et", "de", "del", "der", "van", "von", "du", "da", "di", "dos", "la", "le", "el", "al", "bin", "ten", "dba", "aka", "the", "of", "to", "present",
+        "contributors", "others", "other", "its", "affiliates", "licensors", "subsidiaries", "individual",
+    ];
 
     /// <summary>Creates the words that a line of a title may hold, for one license.</summary>
     public static HashSet<string> CreateTitle(string licenseId, string licenseName)
@@ -211,18 +212,27 @@ internal static class SpdxLicenseTextRemainder
         private readonly bool NamesAHolder(int mark, int end)
         {
             // The sign is not a word, so the name after it is the marked word itself.
-            var name = Is(mark, "copyright") || Is(mark, "copr") || Is(mark, "c") ? mark + 1 : mark;
-            if (!Is(mark, "c") && name < end && (Is(name, "by") || Is(name, "the") || IsMark(name) && name != mark || !char.IsLower(Word(name)[0]))) return true;
-            for (var word = mark; word < end; word++)
+            var isListItem = Is(mark, "c");
+            var name = mark;
+            while (name < end && (Is(name, "copyright") || Is(name, "copr") || Is(name, "c"))) name++;
+            // "Copyright (c)" and "Copyright ©" begin no sentence, so any name can follow.
+            if (!isListItem && (name - mark > 1 || (name != mark && name < end && IsMark(name)))) return true;
+            if (name == end) return false;
+            if (IsYear(Word(name))) return true;
+            if (char.IsLower(Word(name)[0])) return !isListItem && (Is(name, "by") || Is(name, "the"));
+            if (!isListItem) return true;
+            // "(c) Example Corp 2024", but not "(c) Commercial use is prohibited until 2030".
+            if (name + 1 < end && Before(name + 1).IndexOfAnyExcept(' ', '\t') < 0 && char.IsLower(Word(name + 1)[0]) && !IsNameWord(name + 1)) return false;
+            for (var word = name; word < end; word++)
             {
-                if (char.IsAsciiDigit(Word(word)[0])) return true;
+                if (IsYear(Word(word))) return true;
             }
 
             return false;
         }
 
         /// <summary>Gets the word after the sentence that begins at a word, or the end when no other sentence follows. "All rights reserved" ends one without a period.</summary>
-        public readonly int FindSentenceEnd(int start, int end)
+        public int FindSentenceEnd(int start, int end)
         {
             for (var word = start; word < end; word++)
             {
@@ -233,55 +243,35 @@ internal static class SpdxLicenseTextRemainder
             return end;
         }
 
-        /// <summary>Tests whether a word goes on with a name although a period stands before it, as in "J. Doe" and "Example Inc. and its affiliates".</summary>
-        private readonly bool ContinuesName(int word, int end)
-        {
-            if (IsMark(word)) return false;
-            // "Yahoo! Inc."
-            if (EndsName(word, end)) return true;
-            var gap = Before(word);
-            if (gap.IndexOfAny(UnspacedSentenceEnds) >= 0 || gap.IndexOfAny('!', '?') >= 0) return false;
-            var previous = Word(word - 1);
-            var isInitial = previous.Length == 1 && (char.IsUpper(previous[0]) || char.IsLower(previous[0]));
-            var isAbbreviation = IsOneOf(previous, Abbreviations);
-            if (!isInitial && !isAbbreviation) return false;
-            if (gap.Contains('&') || gap.Contains('<') || JoinsNames(word, end)) return true;
-            if (isAbbreviation && (IsYear(Word(word)) || (Word(word).Length == 1 && IsNamePart(word, end)))) return true;
-            // "z. s. p. o."
-            if (isInitial && Word(word).Length == 1 && word + 1 < end && Before(word + 1).StartsWith(".")) return true;
-            return isInitial && IsNamePart(word, end);
-        }
-
-        /// <summary>Tells "Inc." and "Ltd, 2024" from the first word of a sentence that is spelled like an abbreviation, as in "Co-branding is prohibited".</summary>
-        private readonly bool EndsName(int word, int end)
-        {
-            if (!IsOneOf(Word(word), Abbreviations)) return false;
-            return IsSetOff(word, end) || IsReserved(word + 1, end) || IsMark(word + 1) || JoinsNames(word + 1, end);
-        }
-
-        /// <summary>Tests whether nothing or a mark that can stand after a name follows a word. A hyphen is not one, as in "Non-commercial".</summary>
-        private readonly bool IsSetOff(int word, int end)
-            => word + 1 == end || Before(word + 1).TrimStart() is ['.' or ',' or ';' or ')' or '(' or '<' or '&', ..];
-
-        /// <summary>Tells a family name or an initial from the first word of a sentence, which goes on without capitals, as in "X. Commercial use is prohibited".</summary>
-        private readonly bool IsNamePart(int word, int end)
-            => char.IsUpper(Word(word)[0])
-            && (IsSetOff(word, end) || !char.IsLower(Word(word + 1)[0]) || JoinsNames(word + 1, end));
-
         /// <summary>
-        /// Tells "and contributors" and "van Doe" from "and distribution are prohibited". It reads no further than the
-        /// sentence, because the next one is read from its own start, and "al. and al. and" would be read many times.
+        /// Tests whether a word goes on with a name although a period stands before it, as in "J. Doe", "Example Inc. and its
+        /// affiliates" and "Yahoo! Inc.". All words up to the next end of a sentence have to belong to names, as they do not
+        /// in "X. Commercial use is prohibited". It reads no further, because the next part is read from its own start.
         /// </summary>
-        private readonly bool JoinsNames(int word, int end)
+        private bool ContinuesName(int word, int end)
         {
-            while (word < end && char.IsLower(Word(word)[0]) && IsOneOf(Word(word), NameConnectors))
+            var gap = Before(word);
+            if (gap.IndexOfAny(UnspacedSentenceEnds) >= 0) return false;
+            if (!IsOneOf(Word(word), Abbreviations))
             {
-                word++;
-                if (word < end && EndsSentence(Before(word))) return false;
-                if (word == end || char.IsUpper(Word(word)[0]) || IsOneOf(Word(word), HolderWords)) return true;
+                var previous = Word(word - 1);
+                if (gap.IndexOfAny('!', '?') >= 0 || !(IsOneOf(previous, Abbreviations) || (previous.Length == 1 && (char.IsUpper(previous[0]) || char.IsLower(previous[0]))))) return false;
             }
 
-            return false;
+            for (var next = word; next < end && (next == word || !EndsSentence(Before(next))); next++)
+            {
+                if (!IsNameWord(next) && !IsAddress(next)) return false;
+            }
+
+            return true;
+        }
+
+        private readonly bool IsNameWord(int word)
+        {
+            var value = Word(word);
+            // "z. s. p. o."
+            if (value.Length == 1 && text[bounds[(word * 2) + 1]..].StartsWith(".")) return true;
+            return char.IsUpper(value[0]) || IsYear(value) || IsOneOf(value, NameWords);
         }
 
         private static bool IsYear(ReadOnlySpan<char> word)

@@ -13,6 +13,12 @@ public enum LicensePolicyViolationKind : byte
     Ambiguous,
     Invalid,
     Error,
+
+    /// <summary>The license is acceptable, and a license document of the component is not confirmed.</summary>
+    UnconfirmedDocument,
+
+    /// <summary>The license is acceptable, and the report does not say whether a license document is confirmed.</summary>
+    UnmeasuredDocument,
 }
 
 /// <summary>Locates one policy violation in the completed component array.</summary>
@@ -32,13 +38,18 @@ public sealed class LicenseAllowPolicy
         FrozenSet<string> allowedLicenses,
         FrozenSet<string>? developmentUnionLicenses,
         PurlPrefixSet? excludedPackages,
+        bool requiresConfirmedDocuments,
         SpdxLicenseIndex spdxLicenseIndex)
     {
         this.allowedLicenses = allowedLicenses;
         this.developmentUnionLicenses = developmentUnionLicenses;
         this.excludedPackages = excludedPackages;
+        RequiresConfirmedDocuments = requiresConfirmedDocuments;
         this.spdxLicenseIndex = spdxLicenseIndex;
     }
+
+    /// <summary>Gets whether a component with an acceptable license still fails for an unconfirmed license document.</summary>
+    public bool RequiresConfirmedDocuments { get; }
 
     /// <summary>Gets the normalized exclusion prefixes in the order they were supplied.</summary>
     public ReadOnlySpan<string> ExclusionPrefixes => excludedPackages is null ? [] : excludedPackages.Prefixes;
@@ -73,6 +84,18 @@ public sealed class LicenseAllowPolicy
         ReadOnlySpan<string> licenseIds,
         ReadOnlySpan<string> developmentLicenseIds,
         ReadOnlySpan<string> excludedPackagePrefixes,
+        SpdxLicenseIndex spdxLicenseIndex,
+        out LicenseAllowPolicy policy,
+        out string error)
+        => TryCreate(licenseIds, developmentLicenseIds, excludedPackagePrefixes, requiresConfirmedDocuments: false, spdxLicenseIndex, out policy, out error);
+
+    /// <summary>Creates an immutable policy that can also require every license document to be confirmed.</summary>
+    /// <remarks>See <see cref="UnconfirmedLicenseDocuments"/> for the documents this asks about.</remarks>
+    public static bool TryCreate(
+        ReadOnlySpan<string> licenseIds,
+        ReadOnlySpan<string> developmentLicenseIds,
+        ReadOnlySpan<string> excludedPackagePrefixes,
+        bool requiresConfirmedDocuments,
         SpdxLicenseIndex spdxLicenseIndex,
         out LicenseAllowPolicy policy,
         out string error)
@@ -119,7 +142,7 @@ public sealed class LicenseAllowPolicy
             return false;
         }
 
-        policy = new LicenseAllowPolicy(normalized.ToFrozenSet(StringComparer.Ordinal), developmentUnion, excluded, spdxLicenseIndex);
+        policy = new LicenseAllowPolicy(normalized.ToFrozenSet(StringComparer.Ordinal), developmentUnion, excluded, requiresConfirmedDocuments, spdxLicenseIndex);
         error = string.Empty;
         return true;
     }
@@ -225,6 +248,38 @@ public sealed class LicenseAllowPolicy
         return true;
     }
 
+    /// <summary>Determines whether a baseline may acknowledge the unconfirmed license documents of a component.</summary>
+    /// <remarks>
+    /// Only once the license itself is acceptable, so a rejected license is reported as that and not as a document
+    /// to review. A document that was not measured is excluded because scanning again answers the question, and one
+    /// without its content hash because a later change to it would go unnoticed.
+    /// </remarks>
+    public bool CanAcknowledgeDocuments(in ScanComponent component)
+    {
+        if (!RequiresConfirmedDocuments || !IsInScope(component)) return false;
+        return AreAcknowledgeable(component, UnconfirmedLicenseDocuments.Find(component)) && (IsLicenseAcceptable(component) || CanAcknowledge(component));
+    }
+
+    private static bool AreAcknowledgeable(in ScanComponent component, ReadOnlySpan<UnconfirmedLicenseDocument> documents)
+    {
+        foreach (var document in documents)
+        {
+            if (document.Kind == UnconfirmedDocumentKind.NotMeasured) return false;
+            if (component.GetCandidate(document.CandidateIndex).Evidence.PackageArtifact is { ContentSha256.Length: 0 }) return false;
+        }
+
+        return !documents.IsEmpty;
+    }
+
+    /// <summary>Reports whether either allow-list admits the license. Which one applies is decided where the usage is known.</summary>
+    private bool IsLicenseAcceptable(in ScanComponent component)
+        => component.Status switch
+        {
+            LicenseStatus.Matched => SpdxExpression.TryEvaluatePolicy(component.License.Span, spdxLicenseIndex, developmentUnionLicenses ?? allowedLicenses, out var allowed) && allowed,
+            LicenseStatus.Ambiguous => IsAllowedOnEveryReading(component),
+            _ => false,
+        };
+
     /// <summary>Evaluates every non-root completed component and returns all violations in component order.</summary>
     public LicensePolicyViolation[] Evaluate(ReadOnlySpan<ScanComponent> components)
         => Evaluate(components, default, null, out _, out _, out _, out _);
@@ -301,6 +356,7 @@ public sealed class LicenseAllowPolicy
         var violationCount = 0;
         // Hoisted so a run without exclusions performs neither a field load nor a call per component.
         var exclusions = excludedPackages;
+        var asksAboutDocuments = RequiresConfirmedDocuments;
         // Development allowances are collected only when a development allow-list exists, so a run without the option
         // rents nothing extra. The indices identify components the caller reports separately from violations.
         var developmentAllowed = developmentUnionLicenses is null ? null : ArrayPool<int>.Shared.Rent(components.Length);
@@ -323,35 +379,34 @@ public sealed class LicenseAllowPolicy
                 }
 
                 evaluatedCount++;
-                LicensePolicyViolationKind kind;
+                LicensePolicyViolationKind? violation = null;
+                var allowedByDevelopment = false;
+                var allowedOnEveryReading = false;
+                var acknowledged = false;
                 if (component.Status == LicenseStatus.Matched)
                 {
                     if (SpdxExpression.TryEvaluatePolicy(component.License.Span, spdxLicenseIndex, allowedLicenses, out var allowed) && allowed)
                     {
-                        continue;
+                        // The common case, which has nothing left to ask unless the documents matter.
+                        if (!asksAboutDocuments) continue;
                     }
-
-                    if (developmentAllowed is not null
-                        && (uint)i < (uint)componentUsages.Length
-                        && componentUsages[i] == DependencyUsage.Development
-                        && SpdxExpression.TryEvaluatePolicy(component.License.Span, spdxLicenseIndex, developmentUnionLicenses!, out var developmentSatisfied)
-                        && developmentSatisfied)
+                    else
                     {
-                        developmentAllowed[developmentAllowedCount++] = i;
-                        continue;
+                        allowedByDevelopment = developmentAllowed is not null
+                            && (uint)i < (uint)componentUsages.Length
+                            && componentUsages[i] == DependencyUsage.Development
+                            && SpdxExpression.TryEvaluatePolicy(component.License.Span, spdxLicenseIndex, developmentUnionLicenses!, out var developmentSatisfied)
+                            && developmentSatisfied;
+                        if (!allowedByDevelopment) violation = LicensePolicyViolationKind.NotAllowed;
                     }
-
-                    kind = LicensePolicyViolationKind.NotAllowed;
+                }
+                else if (component.Status == LicenseStatus.Ambiguous && IsAllowedOnEveryReading(component))
+                {
+                    allowedOnEveryReading = true;
                 }
                 else
                 {
-                    if (component.Status == LicenseStatus.Ambiguous && IsAllowedOnEveryReading(component))
-                    {
-                        ambiguityAllowedCount++;
-                        continue;
-                    }
-
-                    kind = component.Status switch
+                    violation = component.Status switch
                     {
                         LicenseStatus.Conflict => LicensePolicyViolationKind.Conflict,
                         LicenseStatus.Unknown => LicensePolicyViolationKind.Unknown,
@@ -362,13 +417,32 @@ public sealed class LicenseAllowPolicy
                     };
                 }
 
-                if (baseline is not null && CanAcknowledge(component) && baseline.IsAcknowledged(component))
+                if (violation is not null && baseline is not null && CanAcknowledge(component) && baseline.IsAcknowledged(component))
                 {
-                    acknowledgedCount++;
+                    acknowledged = true;
+                    violation = null;
+                }
+
+                // Asked only once the license is settled, so a component has one violation and the license comes first.
+                if (violation is null && asksAboutDocuments)
+                {
+                    var documents = UnconfirmedLicenseDocuments.Find(component);
+                    if (documents.Length != 0)
+                    {
+                        if (baseline is not null && AreAcknowledgeable(component, documents) && baseline.AreDocumentsAcknowledged(component, documents)) acknowledged = true;
+                        else violation = Array.TrueForAll(documents, static document => document.Kind == UnconfirmedDocumentKind.NotMeasured) ? LicensePolicyViolationKind.UnmeasuredDocument : LicensePolicyViolationKind.UnconfirmedDocument;
+                    }
+                }
+
+                if (violation is { } kind)
+                {
+                    violations[violationCount++] = new LicensePolicyViolation(i, kind);
                     continue;
                 }
 
-                violations[violationCount++] = new LicensePolicyViolation(i, kind);
+                if (acknowledged) acknowledgedCount++;
+                if (allowedByDevelopment) developmentAllowed![developmentAllowedCount++] = i;
+                if (allowedOnEveryReading) ambiguityAllowedCount++;
             }
 
             if (developmentAllowedCount != 0)

@@ -24,6 +24,8 @@ internal enum UnresolvedMechanismKind : byte
     SourceRepositoryUnavailable,
     SourceRepositoryFetchFailed,
     PackageMetadataFetchFailed,
+    LicenseTextNotExplained,
+    LicenseTextNotMeasured,
 }
 
 /// <summary>
@@ -70,8 +72,42 @@ internal static class UnresolvedMechanism
         UnresolvedMechanismKind.SourceRepositoryUnavailable => "source_repository_unavailable"u8,
         UnresolvedMechanismKind.SourceRepositoryFetchFailed => "source_repository_fetch_failed"u8,
         UnresolvedMechanismKind.PackageMetadataFetchFailed => "package_metadata_fetch_failed"u8,
+        UnresolvedMechanismKind.LicenseTextNotExplained => UnconfirmedDocumentKind.Unexplained.ToUtf8(),
+        UnresolvedMechanismKind.LicenseTextNotMeasured => UnconfirmedDocumentKind.NotMeasured.ToUtf8(),
         _ => "no mechanism reported"u8,
     };
+
+    /// <summary>Names the strongest reason that leaves a document unconfirmed, and every such document.</summary>
+    /// <remarks>
+    /// The documents are written as the document sections write them. An embedded text and a document whose path the
+    /// report lost have no place to name and are left out.
+    /// </remarks>
+    internal static (UnresolvedMechanismKind Reason, string Reference) GetUnconfirmedDocuments(in ScanComponent component)
+    {
+        var strongest = UnconfirmedDocumentKind.NotMeasured;
+        var places = new List<string>();
+        foreach (var document in UnconfirmedLicenseDocuments.Find(component))
+        {
+            if (document.Kind < strongest) strongest = document.Kind;
+            if (document.CandidateIndex < 0) continue;
+            var evidence = component.GetCandidate(document.CandidateIndex).Evidence;
+            var place = evidence.PackageArtifact is { } artifact
+                ? $"{(artifact.Origin == PackageArtifactOrigin.RepositoryFile ? "repository: " : string.Empty)}{artifact.Path}{(artifact.Unexplained is { Line: > 0 } unexplained ? $":{unexplained.Line}" : string.Empty)}"
+                : evidence.DeclaredReference?.Value.ToString() ?? string.Empty;
+            if (place.Length != 0 && !places.Contains(place)) places.Add(place);
+        }
+
+        var reason = strongest switch
+        {
+            UnconfirmedDocumentKind.NotRecognized => UnresolvedMechanismKind.LicenseNotRecognized,
+            UnconfirmedDocumentKind.Unexplained => UnresolvedMechanismKind.LicenseTextNotExplained,
+            UnconfirmedDocumentKind.FileNotCollected => UnresolvedMechanismKind.DeclaredLicenseFileNotCollected,
+            UnconfirmedDocumentKind.TextNotCollected => UnresolvedMechanismKind.DeclaredLicenseTextNotCollected,
+            UnconfirmedDocumentKind.LocationNotCollected => UnresolvedMechanismKind.DeclaredLicenseLocationNotCollected,
+            _ => UnresolvedMechanismKind.LicenseTextNotMeasured,
+        };
+        return (reason, string.Join(", ", places));
+    }
 
     /// <summary>
     /// Reduces a component's candidates to the facts the ranking asks about.
@@ -90,89 +126,22 @@ internal static class UnresolvedMechanism
         // failures it replaces were not — collection invented a repository outcome for it, and
         // --no-external-evidence left it with nothing said at all.
         var evidence = new Evidence { NoPurl = component.Purl.IsEmpty };
-        var documents = FindReadDocuments(component);
+        var documents = ReadLicenseDocuments.Find(component);
         for (var i = 0; i < component.CandidateCount; i++)
         {
             var candidate = component.GetCandidate(i);
             evidence.Warnings |= candidate.Warnings;
             switch (candidate.Evidence.DeclaredReference?.Kind)
             {
-                case DeclaredLicenseReferenceKind.ArtifactPath: evidence.DeclaredFile = evidence.DeclaredFile || !WasRead(component, documents, candidate.Evidence.DeclaredReference!); break;
+                case DeclaredLicenseReferenceKind.ArtifactPath: evidence.DeclaredFile = evidence.DeclaredFile || !documents.Contains(component, candidate.Evidence.DeclaredReference!); break;
                 case DeclaredLicenseReferenceKind.InlineText: evidence.DeclaredText = true; break;
-                case DeclaredLicenseReferenceKind.Location: evidence.DeclaredLocation = evidence.DeclaredLocation || !WasRead(component, documents, candidate.Evidence.DeclaredReference!); break;
+                case DeclaredLicenseReferenceKind.Location: evidence.DeclaredLocation = evidence.DeclaredLocation || !documents.Contains(component, candidate.Evidence.DeclaredReference!); break;
             }
 
             evidence.FamilyClassifier |= candidate.Status == LicenseStatus.Ambiguous && PyPiLicenseClassifier.IsNotSpecific(candidate.Raw.Span);
         }
 
         return evidence;
-    }
-
-    /// <summary>Reports whether a declared file or URL is a document this scan read.</summary>
-    /// <remarks>
-    /// A publisher often declares the very document a collector then reads. Calling it "not collected"
-    /// would send the reader to fetch what the scan already has, so the declared-file and
-    /// declared-location mechanisms are left to declarations that were not read, and the outcome of the
-    /// read explains the rest.
-    /// <para>
-    /// A path names a document only together with what it is relative to, so each read document is
-    /// compared by exactly one name. A repository file is never the package's file, whatever its path:
-    /// it answers only the declared URL that was followed to it. A package document the collector reached
-    /// by following a declaration is known by that declaration, because the file can be installed
-    /// somewhere else: pip keeps a declared <c>LICENSE.txt</c> under <c>licenses/</c>, where its
-    /// installed path spells a different declaration. Only a document found by its conventional name is
-    /// known by its installed path. A leading <c>./</c> names the same file and is the one spelling of a
-    /// path set aside; a URL is compared exactly.
-    /// </para>
-    /// </remarks>
-    private static bool WasRead(in ScanComponent component, ReadDocuments documents, DeclaredLicenseReference declared)
-    {
-        string? value = null;
-        for (var i = documents.First; i < documents.End; i++)
-        {
-            if (component.GetCandidate(i).Evidence.PackageArtifact is not { } document) continue;
-            value ??= declared.Value.ToString();
-            if (declared.Kind == DeclaredLicenseReferenceKind.Location)
-            {
-                if (document.Origin == PackageArtifactOrigin.RepositoryFile && document.DeclaredPath.Length != 0 && string.Equals(value, document.DeclaredPath, StringComparison.Ordinal)) return true;
-            }
-            else if (document.Origin == PackageArtifactOrigin.Package
-                && IsSameRelativePath(value, document.DeclaredPath.Length != 0 ? document.DeclaredPath : document.Path))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>The span of candidates that holds every document the scan read; empty when it read none.</summary>
-    private readonly record struct ReadDocuments(int First, int End);
-
-    /// <summary>Finds the read documents once per component.</summary>
-    /// <remarks>
-    /// Each declaration is compared with the read documents. Looking for them again per declaration made
-    /// a component with many declarations quadratic, including one for which nothing was read at all.
-    /// </remarks>
-    private static ReadDocuments FindReadDocuments(in ScanComponent component)
-    {
-        var first = 0;
-        var end = 0;
-        for (var i = 0; i < component.CandidateCount; i++)
-        {
-            if (component.GetCandidate(i).Evidence.PackageArtifact is null) continue;
-            if (end == 0) first = i;
-            end = i + 1;
-        }
-
-        return new ReadDocuments(first, end);
-    }
-
-    private static bool IsSameRelativePath(ReadOnlySpan<char> left, ReadOnlySpan<char> right)
-    {
-        while (left.StartsWith("./")) left = left[2..];
-        while (right.StartsWith("./")) right = right[2..];
-        return !right.IsEmpty && left.SequenceEqual(right);
     }
 
     /// <summary>Ranks the mechanisms from the most specific and actionable to the most general.</summary>
@@ -281,14 +250,14 @@ internal static class UnresolvedMechanism
 
         // Embedded text names no place at all and is retained with an empty value by design, so it is
         // skipped rather than returned: reporting it would print a blank reference.
-        var documents = FindReadDocuments(component);
+        var documents = ReadLicenseDocuments.Find(component);
         var best = -1;
         var bestRank = 0;
         for (var i = 0; i < component.CandidateCount && bestRank < 2; i++)
         {
             if (component.GetCandidate(i).Evidence.DeclaredReference is not { Value.IsEmpty: false } declared) continue;
             var rank = declared.Kind == DeclaredLicenseReferenceKind.ArtifactPath ? 2 : 1;
-            if (rank > bestRank && !WasRead(component, documents, declared)) (best, bestRank) = (i, rank);
+            if (rank > bestRank && !documents.Contains(component, declared)) (best, bestRank) = (i, rank);
         }
 
         return best >= 0 ? component.GetCandidate(best).Evidence.DeclaredReference!.Value.ToString() : string.Empty;

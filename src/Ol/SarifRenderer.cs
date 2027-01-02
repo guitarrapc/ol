@@ -34,7 +34,8 @@ internal static class SarifRenderer
         string toolVersion,
         ScanReportViewScope view = default,
         ReadOnlySpan<string> excludedInputPaths = default,
-        bool declaresNoComponents = false)
+        bool declaresNoComponents = false,
+        bool readNoDocument = false)
     {
         var buffer = new ArrayBufferWriter<byte>(512 + (violations.Length * 320) + (developmentAllowedComponents.Length * 160));
         using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
@@ -62,7 +63,7 @@ internal static class SarifRenderer
             }
 
             writer.WriteEndArray();
-            WriteRunProperties(writer, components, developmentAllowedComponents, view, excludedInputPaths, declaresNoComponents);
+            WriteRunProperties(writer, components, developmentAllowedComponents, view, excludedInputPaths, declaresNoComponents ? ScanReport.EmptyInventoryWarning : readNoDocument ? "no_license_document_read" : string.Empty);
             writer.WriteEndObject();
             writer.WriteEndArray();
             writer.WriteEndObject();
@@ -80,15 +81,15 @@ internal static class SarifRenderer
         ReadOnlySpan<int> developmentAllowedComponents,
         in ScanReportViewScope view,
         ReadOnlySpan<string> excludedInputPaths,
-        bool declaresNoComponents)
+        string inconclusiveReason)
     {
-        if (developmentAllowedComponents.Length == 0 && !view.IsFiltered && excludedInputPaths.IsEmpty && !declaresNoComponents)
+        if (developmentAllowedComponents.Length == 0 && !view.IsFiltered && excludedInputPaths.IsEmpty && inconclusiveReason.Length == 0)
         {
             return;
         }
 
         writer.WriteStartObject("properties"u8);
-        WriteInconclusive(writer, declaresNoComponents);
+        WriteInconclusive(writer, inconclusiveReason);
         WriteInputScope(writer, excludedInputPaths);
         WriteEvaluatedView(writer, view);
         WriteDevelopmentAllowances(writer, components, developmentAllowedComponents);
@@ -96,17 +97,17 @@ internal static class SarifRenderer
     }
 
     // An empty result set over a report that resolved nothing reads exactly like a clean run, which is the same
-    // confusion the evaluated view exists to prevent one projection over. The identifier is the report's own, so
-    // one vocabulary names the condition in the scan warning, the check result, and here.
-    private static void WriteInconclusive(Utf8JsonWriter writer, bool declaresNoComponents)
+    // confusion the evaluated view exists to prevent one projection over. For an empty inventory the identifier is
+    // the report's own, so one vocabulary names the condition in the scan warning, the check result, and here.
+    private static void WriteInconclusive(Utf8JsonWriter writer, string reason)
     {
-        if (!declaresNoComponents)
+        if (reason.Length == 0)
         {
             return;
         }
 
         writer.WriteStartObject("inconclusive"u8);
-        writer.WriteString("reason"u8, ScanReport.EmptyInventoryWarning);
+        writer.WriteString("reason"u8, reason);
         writer.WriteEndObject();
     }
 
@@ -264,6 +265,14 @@ internal static class SarifRenderer
             builder.Append(')');
         }
 
+        if (kind is LicensePolicyViolationKind.UnconfirmedDocument or LicensePolicyViolationKind.UnmeasuredDocument
+            && UnresolvedMechanism.GetUnconfirmedDocuments(component).Reference is { Length: > 0 } documents)
+        {
+            builder.Append(" (");
+            builder.Append(documents);
+            builder.Append(')');
+        }
+
         // Naming the introducing direct dependency is the actionable part when the violation is transitive.
         if (path.Length > 1)
         {
@@ -291,6 +300,8 @@ internal static class SarifRenderer
         LicensePolicyViolationKind.Unknown => "OL0003",
         LicensePolicyViolationKind.Ambiguous => "OL0004",
         LicensePolicyViolationKind.Invalid => "OL0005",
+        LicensePolicyViolationKind.UnconfirmedDocument => "OL0007",
+        LicensePolicyViolationKind.UnmeasuredDocument => "OL0008",
         _ => "OL0006",
     };
 
@@ -301,6 +312,8 @@ internal static class SarifRenderer
         LicensePolicyViolationKind.Unknown => "LicenseUnresolved",
         LicensePolicyViolationKind.Ambiguous => "LicenseAmbiguous",
         LicensePolicyViolationKind.Invalid => "LicenseExpressionInvalid",
+        LicensePolicyViolationKind.UnconfirmedDocument => "LicenseDocumentUnconfirmed",
+        LicensePolicyViolationKind.UnmeasuredDocument => "LicenseDocumentNotMeasured",
         _ => "LicenseEvidenceError",
     };
 
@@ -311,6 +324,8 @@ internal static class SarifRenderer
         LicensePolicyViolationKind.Unknown => "No usable license evidence was found.",
         LicensePolicyViolationKind.Ambiguous => "License text exists but cannot be normalized without guessing.",
         LicensePolicyViolationKind.Invalid => "A claimed SPDX expression is invalid.",
+        LicensePolicyViolationKind.UnconfirmedDocument => "A license document is unidentified, holds unexplained text, or was not read.",
+        LicensePolicyViolationKind.UnmeasuredDocument => "The report does not say whether a license document holds unexplained text.",
         _ => "License evidence could not be collected or processed.",
     };
 
@@ -321,6 +336,8 @@ internal static class SarifRenderer
         LicensePolicyViolationKind.Unknown => "license is unresolved",
         LicensePolicyViolationKind.Ambiguous => "license is ambiguous",
         LicensePolicyViolationKind.Invalid => "license expression is invalid",
+        LicensePolicyViolationKind.UnconfirmedDocument => "license document is not confirmed",
+        LicensePolicyViolationKind.UnmeasuredDocument => "license document was not measured",
         _ => "license evidence could not be completed",
     };
 }

@@ -1,4 +1,4 @@
-[![build](https://github.com/guitarrapc/ol/actions/workflows/build.yml/badge.svg)](https://github.com/guitarrapc/ol/actions/workflows/build.yml)
+﻿[![build](https://github.com/guitarrapc/ol/actions/workflows/build.yml/badge.svg)](https://github.com/guitarrapc/ol/actions/workflows/build.yml)
 [![Release](https://github.com/guitarrapc/ol/actions/workflows/release.yaml/badge.svg)](https://github.com/guitarrapc/ol/actions/workflows/release.yaml)
 
 # ol
@@ -257,6 +257,7 @@ Options:
   --verbose                         Include persisted report diagnostics.
   --baseline <string[]?>            Repeatable baseline files acknowledging already reviewed unresolved components. A component is acknowledged when any of them states it. [Default: null]
   --update-baseline                 Rewrite the last baseline file, holding what the earlier ones do not already acknowledge.
+  --fail-on-unconfirmed             Also fail a component with an unconfirmed license document: one Ol could not identify, one with unexplained text, or one the package declares and the scan did not read.
   --sarif <string?>                 Write violations as SARIF to this file for CI code scanning. [Default: null]
 ```
 
@@ -337,7 +338,7 @@ Each command uses the following exit codes. CI can use the `check` result to dis
 | `0` | The command completed successfully. Help and version output also use `0`. |
 | `1` | Argument parsing, configuration, input, I/O, or another execution failure prevented completion. |
 | `2` | `check` completed policy evaluation and found one or more violations. |
-| `3` | `check` completed but proved nothing: every finding is a collection failure, or the report states its input declared no resolved dependencies. |
+| `3` | `check` completed but proved nothing: every finding is a collection failure, the report states its input declared no resolved dependencies, or [`--fail-on-unconfirmed`](#fail-on-unconfirmed-license-documents) lacks the record it needs. |
 
 ### Reading license results
 
@@ -575,6 +576,34 @@ copyleft-lib  3.0.0    npm        pkg:npm/copyleft-lib@3.0.0  GPL-3.0-only    li
 ```
 
 An acknowledged component keeps its unresolved status and evidence in the report; only its violation is removed. When the version changes, or a registry corrects its metadata, the fingerprint stops matching and the component fails again until it is reviewed anew.
+
+### Fail on unconfirmed license documents
+
+By default, `check` only counts the license documents ol [could not identify or could not fully explain](#improving-license-confidence). Add `--fail-on-unconfirmed` to make them fail:
+
+```bash
+ol check --report ol-report.json --allow-licenses MIT,Apache-2.0 --fail-on-unconfirmed
+```
+
+```text
+With an unidentified license document: 1 component. List with --verbose.
+With unexplained text in a license document: 1 component. List with --verbose.
+Without a license document that Ol read: 1 component.
+License check failed: 2 violations.
+
+Package  Version  Ecosystem  Purl                 License/Status  Reason                             Mechanism                   Reference  Path
+-------  -------  ---------  -------------------  --------------  ---------------------------------  --------------------------  ---------  ----
+added    1.0.0    npm        pkg:npm/added@1.0.0  MIT             license document is not confirmed  license_text_not_explained  LICENSE:1  -
+other    1.0.0    npm        pkg:npm/other@1.0.0  MIT             license document is not confirmed  license_not_recognized      LICENSE    -
+
+Unresolved mechanisms
+  license_not_recognized: 1
+  license_text_not_explained: 1
+```
+
+It also fails a package that declares a license file, or only a URL, that the scan did not read. Open each `Reference`, and record the ones you accept with `--baseline ol-baseline.json --update-baseline` and the same option. An entry holds the hash of each document, so it expires when the document changes.
+
+Scan with the packages installed. Packages for which ol read no document do not fail; `check` prints how many there are. When there is no document at all, as after `scan --no-external-evidence`, or when a report comes from a version that did not record unexplained text, the result is inconclusive and the exit code is `3`. ol does not find every added condition, so passing does not show that there is none ([details](.github/docs/specs/cli.md#contract-check-fail-on-unconfirmed)).
 
 ### Skip collection or exclude evaluation for selected components
 

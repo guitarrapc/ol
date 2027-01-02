@@ -104,13 +104,15 @@ A component can ship a license text ol could not identify, and still pass on its
 
 A document can also state a license and something more, such as a restriction or a second license for part of the code. `check` counts these as `With unexplained text in a license document`, and the same options list them with the line to read. This does not change the result either.
 
+`check --fail-on-unconfirmed` turns both into violations, `license document is not confirmed`, and also fails a declared license document the scan did not read. Use it only when the user wants that gate, with the packages installed before the scan. Exit `3` with it means that the report cannot answer: scan again with collection and a current ol.
+
 A `conflict` that shows several identifiers separated by `;`, such as `ISC, GPL-3.0-only; GPL-3.0-or-later (?)`, means Ol read a document of the package that holds that license text, and the other evidence resolved an expression that names none of those identifiers. Open the document the `shared-text` candidate names before deciding.
 
 `--allow-dev-licenses` relaxes only components a resolver proved development-only. An input that determines no usage — an SBOM, Yarn, NuGet, Go, pip, Bundler — abstains rather than cancelling that proof, but a component no input classified stays unknown and is never relaxed.
 
 ## Policy and baseline
 
-Do not invent an allow-list; obtain the intended one. Resolved-but-rejected licenses belong in the allow-list. Only `unknown`, `ambiguous`, `conflict`, and `invalid` may be baselined, and `error` never is.
+Do not invent an allow-list; obtain the intended one. Resolved-but-rejected licenses belong in the allow-list. Only `unknown`, `ambiguous`, `conflict`, and `invalid` may be baselined, and `error` never is. With `--fail-on-unconfirmed`, a baseline also records the unconfirmed documents a reviewer has read; pass the option when updating too, or those entries are lost.
 
 `--baseline` is repeatable and the files compose: a component is acknowledged when any of them states it. Use one shared file for a population several repositories share and a local file for what only this repository accepts.
 

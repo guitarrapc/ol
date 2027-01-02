@@ -15,6 +15,7 @@ updates:
       # I just want update action when major/minor version is updated. patch updates are too noisy.
       - dependency-name: "*"
         update-types:
+          - version-update:semver-minor
           - version-update:semver-patch
   - package-ecosystem: "nuget"
     directory: "/"
@@ -30,4 +31,5 @@ updates:
       # I just want update action when major/minor version is updated. patch updates are too noisy.
       - dependency-name: "*"
         update-types:
+          - version-update:semver-minor
           - version-update:semver-patch

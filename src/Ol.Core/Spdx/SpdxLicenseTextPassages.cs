@@ -18,7 +18,8 @@ internal static class SpdxLicenseTextPassages
     /// <summary>The number of consecutive words that tie document words to the matched template.</summary>
     public const int OwnLength = 5;
 
-    private const ulong Multiplier = 0x9E3779B97F4A7C15;
+    /// <summary>The factor by which every word of a run enters its hash.</summary>
+    public const ulong Multiplier = 0x9E3779B97F4A7C15;
 
     /// <summary>The distance between the runs every document is tested for.</summary>
     /// <remarks>A passage holds <c>PassageLength - OwnLength + 1</c> runs, so one of them starts at a multiple of that number.</remarks>
@@ -219,8 +220,10 @@ internal static class SpdxLicenseTextPassages
     }
 
     /// <summary>Hashes the characters of a folded word to a value that is never zero.</summary>
-    private static ulong HashWord(ReadOnlySpan<char> word)
+    public static ulong HashWord(ReadOnlySpan<char> word)
     {
+        // The matcher reads both schemes as one, so a text that writes the other one still holds the words of the template.
+        if (word is "https") word = word[..4];
         var hash = 14695981039346656037;
         // Four characters at a time, so a word costs a few multiplications instead of one per character.
         for (; word.Length >= 4; word = word[4..])

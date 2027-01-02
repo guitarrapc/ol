@@ -28,7 +28,7 @@ internal static class SpdxLicenseTextRemainder
     private static readonly string[] TitleWords =
     [
         "a", "the", "this", "is", "software", "released", "distributed", "licensed", "available", "under", "terms", "of",
-        "license", "licence", "version", "text", "expat", "new", "revised", "modified", "simplified", "clause", "osi", "open", "source", "initiative",
+        "license", "licence", "version", "text", "clause", "osi", "open", "source", "initiative",
         "spdx", "identifier",
     ];
 
@@ -48,6 +48,9 @@ internal static class SpdxLicenseTextRemainder
         var title = new HashSet<string>(TitleWords, StringComparer.OrdinalIgnoreCase);
         Add(title, licenseId);
         Add(title, licenseName);
+        // Other names of one license would name a second license in the title of any other.
+        if (licenseId == "MIT") Add(title, "Expat");
+        if (licenseId.StartsWith("BSD-", StringComparison.Ordinal)) Add(title, "New Revised Modified Simplified");
         return title;
 
         static void Add(HashSet<string> title, string value)
@@ -268,19 +271,23 @@ internal static class SpdxLicenseTextRemainder
         {
             for (var word = start; word < end; word++)
             {
-                if (!IsNameWord(word) && !IsAddress(word)) return false;
+                if (!IsNameWord(word, end) && !IsAddress(word)) return false;
             }
 
             return true;
         }
 
-        private readonly bool IsNameWord(int word)
+        private readonly bool IsNameWord(int word, int end)
         {
             var value = Word(word);
             // "z. s. p. o."
             if (value.Length == 1 && text[bounds[(word * 2) + 1]..].StartsWith(".")) return true;
             // "Amazon.com", whose period stands between two words without a space.
             if (Before(word) is ".") return true;
+            // "The containerd Authors" and "The fast_float authors". Without "The", the word can be a verb.
+            var project = word != 0 && Before(word) is "_" ? word - 1 : word;
+            var authors = word + 1 < end && Before(word + 1) is "_" ? word + 2 : word + 1;
+            if (project != 0 && Is(project - 1, "the") && Before(project) is " " && authors < end && Before(authors) is " " && (Is(authors, "authors") || Is(authors, "contributors"))) return true;
             // A number alone is no name, as in "30 days", but "37signals" is one.
             if (char.IsAsciiDigit(value[0])) return IsYear(value) || value.IndexOfAnyExceptInRange('0', '9') >= 0;
             // The capital can stand later, as in "jQuery".

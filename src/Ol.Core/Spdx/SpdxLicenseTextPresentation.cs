@@ -24,6 +24,26 @@ internal static class SpdxLicenseTextPresentation
         }
     }
 
+    /// <summary>Erases the marks of every block comment that holds the start or the end of a part, which alone would show only half of them.</summary>
+    /// <param name="text">The document. Its length does not change.</param>
+    /// <param name="part">The part that is read alone. A comment that it holds completely stays as it is.</param>
+    public static void EraseDividedComments(Span<char> text, Range part)
+    {
+        var (partStart, partLength) = part.GetOffsetAndLength(text.Length);
+        var partEnd = partStart + partLength;
+        for (var start = 0; text[start..].IndexOf("/*") is >= 0 and var open;)
+        {
+            start += open;
+            var close = text[(start + 2)..].IndexOf("*/");
+            if (close < 0) return;
+            var end = start + close + 4;
+            var isOutside = end <= partStart || start >= partEnd;
+            var isInside = start >= partStart && end <= partEnd;
+            if (!isOutside && !isInside) EraseCommentIndicators(text[start..end]);
+            start = end;
+        }
+    }
+
     /// <summary>Erases the marks of one literal part of a template.</summary>
     /// <returns>The literal itself when it holds no mark, and otherwise a copy of the same length.</returns>
     public static ReadOnlySpan<char> EraseTemplateMarks(ReadOnlySpan<char> literal, bool strict)

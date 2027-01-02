@@ -145,6 +145,28 @@ internal sealed class SpdxLicenseTemplateProgram
         }
     }
 
+    /// <summary>Reads the text of every optional rule, with a variable read as its <c>original</c> text.</summary>
+    public static List<string> ReadOptionalText(ReadOnlySpan<char> template)
+    {
+        var parts = new List<string>();
+        var part = new StringBuilder();
+        var reader = new TemplateReader(template);
+        while (reader.Read())
+        {
+            if (reader.Kind is PartKind.BeginOptional or PartKind.EndOptional)
+            {
+                if (part.Length != 0) parts.Add(part.ToString());
+                part.Clear();
+            }
+            else if (reader.OptionalDepth != 0)
+            {
+                part.Append(reader.Kind == PartKind.Literal ? reader.Text : ReadVariableOriginal(reader.Text));
+            }
+        }
+
+        return parts;
+    }
+
     /// <summary>Reads the words a template requires outside optional rules and variables, in order, as <see cref="SpdxLicenseTextPassages"/> hashes them.</summary>
     public static void ReadRequiredWords(ReadOnlySpan<char> template, List<ulong> words)
     {

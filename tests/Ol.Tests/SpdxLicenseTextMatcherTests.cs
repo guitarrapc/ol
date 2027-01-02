@@ -2145,19 +2145,16 @@ public sealed class SpdxLicenseTextMatcherTests
     }
 
     [Test]
-    [Arguments("", "Copyright 2016 Example, Inc.\n\n")]
     [Arguments("", "\n\nCommercial use is prohibited.")]
     [Arguments("no-charge, royalty-free", "non-commercial, royalty-bearing")]
     [Arguments("You may reproduce and distribute", "You may not reproduce and distribute")]
     // Changes of this kind stand in published files. They restrict nothing, and the text still is not the one the template states.
     [Arguments("accepting any such warranty or additional liability", "accepting any such warranty or additional support")]
-    [Arguments("To apply the Apache License to your work, attach the following boilerplate notice, with the fields enclosed by brackets \"[]\" replaced with your own identifying information.", "")]
     public async Task Match_TextThatFailsItsTemplate_IsNotResolvedByTheUrlInside(string original, string changed)
     {
         var apache = ReadApacheText();
         var text = original.Length != 0 ? apache.Replace(original, changed, StringComparison.Ordinal)
-            : changed.StartsWith('\n') ? apache + changed
-            : changed + apache;
+            : apache + changed;
         await Assert.That(text).IsNotEqualTo(apache);
 
         foreach (var strict in (bool[])[false, true])

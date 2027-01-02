@@ -282,13 +282,13 @@ public sealed class SpdxLicenseTextMatcher
         unexplained = null;
         licenseId = string.Empty;
         kind = SpdxLicenseTextMatchKind.None;
-        if (TryMatchTemplatesAndUrls(text, explain, ref licenseId, ref kind, ref unexplained)) return true;
+        if (TryMatchTemplatesAndUrls(text, explain, removesNotices: !strict, ref licenseId, ref kind, ref unexplained)) return true;
         unexplained = null;
         licenseId = string.Empty;
         return false;
     }
 
-    private bool TryMatchTemplatesAndUrls(ReadOnlySpan<char> text, bool explain, ref string licenseId, ref SpdxLicenseTextMatchKind kind, ref UnexplainedLicenseText? unexplained)
+    private bool TryMatchTemplatesAndUrls(ReadOnlySpan<char> text, bool explain, bool removesNotices, ref string licenseId, ref SpdxLicenseTextMatchKind kind, ref UnexplainedLicenseText? unexplained)
     {
         var visited = ArrayPool<bool>.Shared.Rent(patterns.Length);
         visited.AsSpan(0, patterns.Length).Clear();
@@ -365,8 +365,17 @@ public sealed class SpdxLicenseTextMatcher
             // the text has failed to match it, and the URL inside does not say how the two differ.
             var own = GetOwnRuns(FindPattern(licenseId));
             if (HoldsAnotherLicensePassage(own, foldedText, words)) return false;
-            kind = SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own) ? SpdxLicenseTextMatchKind.FailedText : SpdxLicenseTextMatchKind.DeclaredUrl;
-            if (explain && kind == SpdxLicenseTextMatchKind.DeclaredUrl) unexplained = Explain(FindPattern(licenseId), licenseId, text, foldedText, words);
+            kind = SpdxLicenseTextMatchKind.DeclaredUrl;
+            var resolved = licenseId;
+            if (SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own)
+                && !(removesNotices && TryMatchWithoutNotices(text, foldedText, words, ref resolved, ref kind)))
+            {
+                kind = SpdxLicenseTextMatchKind.FailedText;
+                return true;
+            }
+
+            if (explain) unexplained = Explain(FindPattern(licenseId), licenseId, text, foldedText, words);
+            licenseId = resolved;
             return true;
         }
         finally
@@ -375,6 +384,32 @@ public sealed class SpdxLicenseTextMatcher
             ArrayPool<char>.Shared.Return(rentedText);
             ArrayPool<bool>.Shared.Return(visited);
         }
+    }
+
+    /// <summary>Matches what is left of a document without the notices at its start and its end, as a document of its own.</summary>
+    /// <remarks>
+    /// Every rule of a match applies to the rest, so a change inside the text, another text, or words that are no notice
+    /// still fail. The SPDX matching guidelines do not name this difference, so strict matching does not use it.
+    /// </remarks>
+    /// <param name="text">The document.</param>
+    /// <param name="foldedText">The folded document.</param>
+    /// <param name="words">The start and the end of every word of the document, in order.</param>
+    /// <param name="licenseId">The license that the document names by URL, and then the licenses that the rest resolves.</param>
+    /// <param name="kind">How the rest resolves them.</param>
+    private bool TryMatchWithoutNotices(ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> words, ref string licenseId, ref SpdxLicenseTextMatchKind kind)
+    {
+        var patternIndex = FindPattern(licenseId);
+        if (patternIndex < 0 || !SpdxLicenseTextNotices.TryRemove(text, foldedText, words, patterns[patternIndex].GetOptionalText(templateBytes), out var rest)) return false;
+        var document = text.ToArray();
+        SpdxLicenseTextPresentation.EraseDividedComments(document, rest);
+        var resolved = string.Empty;
+        var resolvedKind = SpdxLicenseTextMatchKind.None;
+        UnexplainedLicenseText? none = null;
+        if (!TryMatchTemplatesAndUrls(document.AsSpan()[rest], explain: false, removesNotices: false, ref resolved, ref resolvedKind, ref none)) return false;
+        if (resolvedKind is not (SpdxLicenseTextMatchKind.Template or SpdxLicenseTextMatchKind.SharedTemplate) || !resolved.Split("; ").Contains(licenseId)) return false;
+        licenseId = resolved;
+        kind = resolvedKind;
+        return true;
     }
 
     /// <summary>Measures the words of a document that the text of a license and the stated rules do not explain.</summary>
@@ -704,6 +739,7 @@ public sealed class SpdxLicenseTextMatcher
         private SpdxLicenseTemplateProgram? strictProgram;
         private ulong[]? ownRuns;
         private ulong[]? requiredWords;
+        private SpdxLicenseTextNotices.OptionalText? optionalText;
         private string[]? grants;
 
         public TemplatePattern(string licenseId, string template, RequiredAnchors anchors)
@@ -787,6 +823,15 @@ public sealed class SpdxLicenseTextMatcher
             SpdxLicenseTemplateProgram.ReadRequiredWords(template ?? StrictUtf8.GetString(templateBytes!.AsSpan(templateOffset, templateLength)), words);
             var created = words.ToArray();
             return Interlocked.CompareExchange(ref requiredWords, created, null) ?? created;
+        }
+
+        /// <summary>Gets the text the template marks as optional, read on first use.</summary>
+        public SpdxLicenseTextNotices.OptionalText GetOptionalText(byte[]? templateBytes)
+        {
+            var current = Volatile.Read(ref optionalText);
+            if (current is not null) return current;
+            var created = SpdxLicenseTextNotices.CreateOptionalText(SpdxLicenseTemplateProgram.ReadOptionalText(template ?? StrictUtf8.GetString(templateBytes!.AsSpan(templateOffset, templateLength))));
+            return Interlocked.CompareExchange(ref optionalText, created, null) ?? created;
         }
 
         /// <summary>Gets the runs of words that tie a document's words to this template, read on first use.</summary>

@@ -139,16 +139,16 @@ Today a `matched` component has one resolved expression, and an unidentified doc
 
 | Gap | Current behavior |
 |---|---|
-| A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves with any other words in it, except a [passage of another license](spdx.md#contract-spdx-license-text-single-answer) |
-| Unexplained text does not prevent `matched` | Terms before the MIT text are reported, and the document still resolves `MIT` alone. In the sample below, 48 of 1,254 package versions without a declaration ship such a document |
-| Some conditions count as explained | One inside a [copyright line or in the place of a name](spdx.md#contract-spdx-license-text-unexplained) is not reported |
+| A URL alone resolves a document | Rejected only when the document [holds at least half of the license text](spdx.md#contract-spdx-license-text-declared-url), so a notice still resolves with any other words in it, except a [passage of another license](spdx.md#contract-spdx-license-text-single-answer). A document that matches once the [notices around its text](spdx.md#contract-spdx-license-text-with-notices) are removed resolves by its text |
+| Unexplained text does not prevent `matched` | Terms before the MIT text are reported, and the document still resolves `MIT` alone. In the sample below, 48 of 1,288 package versions without a declaration ship such a document |
+| Some conditions count as explained | One inside a [copyright line or in the place of a name](spdx.md#contract-spdx-license-text-unexplained) is not reported. One that has the form of a holder also does not stop a whole license text from [resolving](spdx.md#contract-spdx-license-text-with-notices) |
 | Licenses in an unidentified document are not recorded | The MIT text with a sentence after it is an unidentified document, and the report does not name MIT |
 | Known additional terms are not recognized | They are ordinary text |
 | No policy requires unconfirmed items to be resolved | `check` prints how many components have an unidentified document or unexplained text |
 
 Two things to know before closing them:
 
-- **Closing the URL gap costs answers.** The remaining part is notices and bare references. In a sample of 2,863 license files from five ecosystems, 44 files are resolved this way, and 11 package versions without a declaration depend on them. The decision on [short notices](#open-questions) comes first. Changed texts came before, and [cost](spdx.md#contract-spdx-license-text-declared-url) 42 such package versions their answer.
+- **Closing the URL gap costs answers.** The remaining part is notices and bare references. In a sample of 2,863 license files from five ecosystems, 44 files are resolved this way, and 11 package versions without a declaration depend on them. The decision on [short notices](#open-questions) comes first. Texts that failed to match came before, and 15 such package versions [have no answer](spdx.md#contract-spdx-license-text-declared-url) because of them.
 - **A policy on unexplained parts needs the record, not its absence.** A report that lacks the field was not measured and must not pass as having none.
 
 ## Open Questions

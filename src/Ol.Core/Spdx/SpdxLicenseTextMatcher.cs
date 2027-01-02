@@ -362,11 +362,16 @@ public sealed class SpdxLicenseTextMatcher
             }
 
             // Only the URL named the license, and a text may hold its own URL, as Apache-2.0 does. A document that reproduces
-            // the text has failed to match it, and the URL inside does not say how the two differ.
+            // the text has failed to match it, and the URL inside does not say how the two differ. Notices around the whole text do not change it.
             var own = GetOwnRuns(FindPattern(licenseId));
             if (HoldsAnotherLicensePassage(own, foldedText, words)) return false;
-            kind = SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own) ? SpdxLicenseTextMatchKind.FailedText : SpdxLicenseTextMatchKind.DeclaredUrl;
-            if (explain && kind == SpdxLicenseTextMatchKind.DeclaredUrl) unexplained = Explain(FindPattern(licenseId), licenseId, text, foldedText, words);
+            kind = SpdxLicenseTextMatchKind.DeclaredUrl;
+            if (SpdxLicenseTextPassages.HoldsHalf(foldedText, words, own))
+            {
+                kind = HoldsTextAndNotices(FindPattern(licenseId), text, foldedText, words) ? SpdxLicenseTextMatchKind.Template : SpdxLicenseTextMatchKind.FailedText;
+            }
+
+            if (explain && kind != SpdxLicenseTextMatchKind.FailedText) unexplained = Explain(FindPattern(licenseId), licenseId, text, foldedText, words);
             return true;
         }
         finally
@@ -377,13 +382,21 @@ public sealed class SpdxLicenseTextMatcher
         }
     }
 
+    /// <summary>Tests whether a document holds the whole text of a license and adds only notices in front of it or after it.</summary>
+    /// <remarks>The SPDX matching guidelines do not name this difference, so strict matching does not accept it.</remarks>
+    private bool HoldsTextAndNotices(int patternIndex, ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> words)
+        => !strict
+        && patternIndex >= 0
+        && SpdxLicenseTextRemainder.HoldsOnlyNotices(text, foldedText, words, GetOwnRuns(patternIndex), GetTitle(patterns[patternIndex].LicenseId))
+        && patterns[patternIndex].IsMatch(foldedText, templateBytes, contained: true, out _);
+
     /// <summary>Measures the words of a document that the text of a license and the stated rules do not explain.</summary>
     private UnexplainedLicenseText Explain(int patternIndex, string licenseId, ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> words)
-    {
+        => SpdxLicenseTextRemainder.Measure(text, foldedText, words, GetOwnRuns(patternIndex), GetTitle(licenseId));
+
+    private HashSet<string> GetTitle(string licenseId)
         // SPDX gives the name of a deprecated identifier such as GPL-2.0 to GPL-2.0-only as well, and the index keeps the latter.
-        var title = titles.GetOrAdd(licenseId, static (id, index) => SpdxLicenseTextRemainder.CreateTitle(id, index?.FindName(id) ?? index?.FindName(id + "-only") ?? string.Empty), licenseIndex);
-        return SpdxLicenseTextRemainder.Measure(text, foldedText, words, GetOwnRuns(patternIndex), title);
-    }
+        => titles.GetOrAdd(licenseId, static (id, index) => SpdxLicenseTextRemainder.CreateTitle(id, index?.FindName(id) ?? index?.FindName(id + "-only") ?? string.Empty), licenseIndex);
 
     /// <summary>Lists the licenses that share the document's text.</summary>
     /// <remarks>

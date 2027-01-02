@@ -8,8 +8,8 @@ namespace Ol.Core.Spdx;
 /// <remarks>
 /// A word is license text when it belongs to a run of <see cref="SpdxLicenseTextPassages.OwnLength"/> words that the
 /// template has. The other words are explained line by line: a title of the license, a copyright notice, an address,
-/// or a name between two parts of the license text. Everything else is unexplained, wherever it stands. Nothing here
-/// decides what the document resolves.
+/// or a name between two parts of the license text. Everything else is unexplained, wherever it stands.
+/// <see cref="Measure"/> only reports these words. <see cref="HoldsOnlyNotices"/> decides whether a document resolves.
 /// </remarks>
 internal static class SpdxLicenseTextRemainder
 {
@@ -39,7 +39,7 @@ internal static class SpdxLicenseTextRemainder
     private static readonly string[] NameWords =
     [
         "and", "or", "et", "de", "del", "der", "van", "von", "du", "da", "di", "dos", "la", "le", "el", "al", "bin", "ten", "dba", "aka", "the", "of", "to", "for", "project", "present",
-        "by", "authors", "contributors", "others", "other", "its", "affiliates", "licensors", "subsidiaries", "individual",
+        "by", "team", "authors", "contributors", "others", "other", "its", "affiliates", "licensors", "subsidiaries", "individual",
     ];
 
     /// <summary>Creates the words that a line of a title may hold, for one license.</summary>
@@ -103,6 +103,44 @@ internal static class SpdxLicenseTextRemainder
         }
     }
 
+    /// <summary>Tests whether a document that holds the whole license text adds only the license's own notice, copyright notices, titles and addresses.</summary>
+    /// <remarks>
+    /// <see cref="Measure"/> tells a reader where to look, and may miss a condition. This result lets the document resolve its
+    /// license, so it is stricter: words of the template count only in a passage of <see cref="SpdxLicenseTextPassages.PassageLength"/>,
+    /// because "You may not use this file" is also part of a longer sentence of Apache-2.0. Every word of a copyright notice has to be
+    /// one that can belong to a name, and nothing between two parts of the license text is taken for a name.
+    /// </remarks>
+    public static bool HoldsOnlyNotices(ReadOnlySpan<char> text, ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, HashSet<string> title)
+    {
+        var count = wordBounds.Length / 2;
+        var rented = ArrayPool<bool>.Shared.Rent(count);
+        try
+        {
+            var isOwn = rented.AsSpan(0, count);
+            SpdxLicenseTextPassages.MarkRuns(foldedText, wordBounds, own, isOwn, SpdxLicenseTextPassages.PassageLength);
+            var document = new Document(text, wordBounds, title, readsWholeNotice: true);
+            for (var start = 0; start < count;)
+            {
+                if (isOwn[start])
+                {
+                    start++;
+                    continue;
+                }
+
+                var end = start + 1;
+                while (end < count && !isOwn[end] && !document.BreaksLine(end)) end++;
+                if (!document.IsTitle(start, end) && !document.IsNotice(start, end)) return false;
+                start = end;
+            }
+
+            return true;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(rented);
+        }
+    }
+
     /// <summary>Counts the unexplained words in a gap between two parts of the license text, or before or after all of it.</summary>
     private static int MeasureGap(ref Document document, int start, int end, out int first)
     {
@@ -129,11 +167,12 @@ internal static class SpdxLicenseTextRemainder
         return isName && unexplained <= MaximumNameWords ? 0 : unexplained;
     }
 
-    private ref struct Document(ReadOnlySpan<char> text, ReadOnlySpan<int> bounds, HashSet<string> title)
+    private ref struct Document(ReadOnlySpan<char> text, ReadOnlySpan<int> bounds, HashSet<string> title, bool readsWholeNotice = false)
     {
         private readonly ReadOnlySpan<char> text = text;
         private readonly ReadOnlySpan<int> bounds = bounds;
         private readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> title = title.GetAlternateLookup<ReadOnlySpan<char>>();
+        private readonly bool readsWholeNotice = readsWholeNotice;
 
         // The address that was read last. License text inside an address splits its words into many gaps, and reading
         // it again for each of them would take a time that grows with the square of its length.
@@ -187,7 +226,7 @@ internal static class SpdxLicenseTextRemainder
             while (start < end)
             {
                 var sentenceEnd = FindSentenceEnd(start, end);
-                if (!(continuesNotice || IsTitle(start, sentenceEnd) || IsNoticeSentence(start, sentenceEnd))) return false;
+                if (!(continuesNotice && (!readsWholeNotice || HoldsOnlyNames(start, sentenceEnd)) || IsTitle(start, sentenceEnd) || IsNoticeSentence(start, sentenceEnd))) return false;
                 continuesNotice = false;
                 start = sentenceEnd;
             }
@@ -215,6 +254,7 @@ internal static class SpdxLicenseTextRemainder
             var isListItem = Is(mark, "c");
             var name = mark;
             while (name < end && (Is(name, "copyright") || Is(name, "copr") || Is(name, "c"))) name++;
+            if (readsWholeNotice) return name != end && HoldsOnlyNames(name, end - name >= 3 && IsReserved(end - 3, end) ? end - 3 : end);
             // "Copyright (c)" and "Copyright ©" begin no sentence, so any name can follow.
             if (!isListItem && (name - mark > 1 || (name != mark && name < end && IsMark(name)))) return true;
             if (name == end) return false;
@@ -268,19 +308,22 @@ internal static class SpdxLicenseTextRemainder
         {
             for (var word = start; word < end; word++)
             {
-                if (!IsNameWord(word) && !IsAddress(word)) return false;
+                if (!IsNameWord(word, end) && !IsAddress(word)) return false;
             }
 
             return true;
         }
 
-        private readonly bool IsNameWord(int word)
+        private readonly bool IsNameWord(int word, int end)
         {
             var value = Word(word);
             // "z. s. p. o."
             if (value.Length == 1 && text[bounds[(word * 2) + 1]..].StartsWith(".")) return true;
             // "Amazon.com", whose period stands between two words without a space.
             if (Before(word) is ".") return true;
+            // "The containerd Authors" and "The fast_float authors"
+            var authors = word + 1 < end && Before(word + 1) is "_" ? word + 2 : word + 1;
+            if (authors < end && Before(authors) is " " && (Is(authors, "authors") || Is(authors, "contributors"))) return true;
             // A number alone is no name, as in "30 days", but "37signals" is one.
             if (char.IsAsciiDigit(value[0])) return IsYear(value) || value.IndexOfAnyExceptInRange('0', '9') >= 0;
             // The capital can stand later, as in "jQuery".

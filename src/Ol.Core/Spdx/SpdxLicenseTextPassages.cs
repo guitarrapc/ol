@@ -184,12 +184,15 @@ internal static class SpdxLicenseTextPassages
     /// <param name="wordBounds">The start and the end of every word of the document, in order.</param>
     /// <param name="own">The template's runs, as <see cref="AddRuns"/> stores them.</param>
     /// <param name="marks">The result, with one entry per word.</param>
-    public static void MarkRuns(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Span<bool> marks)
+    /// <param name="length">The number of consecutive words that have to belong to such runs, each beginning one word after the other.</param>
+    public static void MarkRuns(ReadOnlySpan<char> foldedText, ReadOnlySpan<int> wordBounds, ulong[] own, Span<bool> marks, int length = OwnLength)
     {
         marks.Clear();
+        var held = 0;
         for (var start = 0; start + OwnLength <= marks.Length; start++)
         {
-            if (Contains(own, HashRun(foldedText, wordBounds, start, OwnLength))) marks.Slice(start, OwnLength).Fill(true);
+            held = Contains(own, HashRun(foldedText, wordBounds, start, OwnLength)) ? held + 1 : 0;
+            if (held + OwnLength - 1 >= length) marks.Slice(start + OwnLength - length, length).Fill(true);
         }
     }
 
@@ -221,6 +224,8 @@ internal static class SpdxLicenseTextPassages
     /// <summary>Hashes the characters of a folded word to a value that is never zero.</summary>
     private static ulong HashWord(ReadOnlySpan<char> word)
     {
+        // The matcher reads both schemes as one, so a text that writes the other one still holds the words of the template.
+        if (word is "https") word = word[..4];
         var hash = 14695981039346656037;
         // Four characters at a time, so a word costs a few multiplications instead of one per character.
         for (; word.Length >= 4; word = word[4..])

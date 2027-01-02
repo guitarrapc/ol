@@ -23,9 +23,10 @@ public readonly record struct LicenseBaselineEvidence(
 
 /// <summary>Represents one unconfirmed license document retained for review inside a baseline entry.</summary>
 /// <param name="Reason">Why the document is unconfirmed, as the identifier that <c>check</c> prints.</param>
-/// <param name="Origin">Where the document was read from, or the kind of reference that declares it.</param>
-/// <param name="Path">The path of the document, or the declared value.</param>
-/// <param name="ContentSha256">The hash of the document, or empty when the scan did not read it.</param>
+/// <remarks>Only a document the scan read, with a SHA-256 hash, is retained.</remarks>
+/// <param name="Origin">Where the document was read from: <c>package</c> or <c>repository-file</c>.</param>
+/// <param name="Path">The path of the document.</param>
+/// <param name="ContentSha256">The SHA-256 hash of the document.</param>
 public readonly record struct LicenseBaselineDocument(string Reason, string Origin, string Path, string ContentSha256);
 
 /// <summary>Represents one acknowledged component: either its unresolved license, or its unconfirmed documents.</summary>

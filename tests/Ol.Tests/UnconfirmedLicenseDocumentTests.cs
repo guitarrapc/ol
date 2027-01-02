@@ -42,6 +42,8 @@ public sealed class UnconfirmedLicenseDocumentTests
     [Arguments(DeclaredLicenseReferenceKind.ArtifactPath, "MIT", "docs/LICENSE", true)]
     [Arguments(DeclaredLicenseReferenceKind.ArtifactPath, "MIT", "./LICENSE", false)]
     [Arguments(DeclaredLicenseReferenceKind.InlineText, "MIT", "", true)]
+    // An embedded text is not a file, whatever value a report gives it.
+    [Arguments(DeclaredLicenseReferenceKind.InlineText, "MIT", "LICENSE", true)]
     // A URL alone names a document. Beside a license in the same claim, or as a URL that SPDX lists, it does not.
     [Arguments(DeclaredLicenseReferenceKind.Location, "", "https://example.com/terms", true)]
     [Arguments(DeclaredLicenseReferenceKind.Location, "MIT", "https://example.com/terms", false)]
@@ -369,6 +371,21 @@ public sealed class UnconfirmedLicenseDocumentTests
                 }
             }
         }
+    }
+
+    /// <summary>A kind of reference this version does not know is not read as a file of the package.</summary>
+    [Test]
+    [Arguments("artifact-path", true)]
+    [Arguments("bogus", false)]
+    [Arguments("", false)]
+    public async Task ReadReport_DeclaredReferenceOfAnUnknownKind_IsRejected(string kind, bool reads)
+    {
+        var declared = Declared("MIT") with { Evidence = new LicenseEvidence(LicenseEvidenceKind.PackageRegistry, DeclaredReference: new DeclaredLicenseReference(DeclaredLicenseReferenceKind.ArtifactPath, Utf8Slice.FromString("LICENSE"))) };
+        var report = CreateReport(Component(declared, Document("MIT", Explained)));
+        report["components"]![0]!["licenseCandidates"]!.AsArray().Single(candidate => candidate!["evidence"]?["declaredLicenseReferenceKind"] is not null)!["evidence"]!["declaredLicenseReferenceKind"] = kind;
+
+        await Assert.That(ScanReportReader.TryRead(Encoding.UTF8.GetBytes(report.ToJsonString()), out var read, out _)).IsEqualTo(reads);
+        if (reads) await Assert.That(Policy().Evaluate(read.Components)).IsEmpty();
     }
 
     /// <summary>A claim without a status Ol writes is not read as a document Ol could not identify, which a baseline accepts.</summary>

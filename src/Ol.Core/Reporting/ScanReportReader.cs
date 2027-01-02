@@ -902,7 +902,7 @@ public static class ScanReportReader
 
             if (candidate.Evidence.DeclaredReference is { Kind: DeclaredLicenseReferenceKind.None })
             {
-                error = "A license candidate of a report component states a declared license reference without both its kind and its value.";
+                error = "A license candidate of a report component states a declared license reference without a kind Ol writes together with its value.";
                 return false;
             }
         }
@@ -1030,7 +1030,9 @@ public static class ScanReportReader
                 {
                     "location" => DeclaredLicenseReferenceKind.Location,
                     "inline-text" => DeclaredLicenseReferenceKind.InlineText,
-                    _ => DeclaredLicenseReferenceKind.ArtifactPath,
+                    "artifact-path" => DeclaredLicenseReferenceKind.ArtifactPath,
+                    // A kind this version does not know is not a file of the package. The component reader rejects it.
+                    _ => DeclaredLicenseReferenceKind.None,
                 };
             }
             else if (reader.ValueTextEquals("declaredLicenseReference"u8))

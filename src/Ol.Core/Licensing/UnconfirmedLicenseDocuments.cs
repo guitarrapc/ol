@@ -179,7 +179,9 @@ internal readonly record struct ReadLicenseDocuments(int First, int End, int[]? 
             {
                 if (document.Origin == PackageArtifactOrigin.RepositoryFile && document.DeclaredPath.Length != 0 && string.Equals(value, document.DeclaredPath, StringComparison.Ordinal)) return true;
             }
-            else if (document.Origin == PackageArtifactOrigin.Package
+            // Only a declared file is compared by path. An embedded text is not a file, whatever value it carries.
+            else if (declared.Kind == DeclaredLicenseReferenceKind.ArtifactPath
+                && document.Origin == PackageArtifactOrigin.Package
                 && IsSameRelativePath(value, document.DeclaredPath.Length != 0 ? document.DeclaredPath : document.Path))
             {
                 return true;
